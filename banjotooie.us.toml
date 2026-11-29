@@ -610,3 +610,69 @@ text = "tooie_camera_hook_tick(rdram, ctx, 0);"
 func = "func_80112A84"
 before_vram = 0x80112C28
 text = "tooie_camera_hook_tick(rdram, ctx, 1);"
+
+# Modern Breegull Blaster input translation: observe the first-person actor
+# through the overlay. Translate the pad on the game input consumer thread,
+# immediately before it copies the N64 pad buffer; do not hook the asynchronous
+# osContGetReadData producer, whose packet could race the consumer.
+[[patches.hook]]
+func = "bsfirstp_entrypoint_1"
+before_vram = 0x808000E4
+text = "tooie_breegull_hook_player(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_8001608C"
+before_vram = 0x800160C4
+text = "tooie_breegull_hook_pad(rdram, ctx);"
+
+# Read-only instrumentation: the game has just copied its OSContPad to the
+# processed-input buffer at 0x80079B58. This hook never changes guest state.
+[[patches.hook]]
+func = "func_8001608C"
+before_vram = 0x800160E8
+text = "tooie_breegull_hook_consumed(rdram, ctx);"
+
+# Read-only observer following osContGetReadData in the producer thread.
+[[patches.hook]]
+func = "func_800165F0"
+before_vram = 0x8001661C
+text = "tooie_breegull_hook_produced(rdram, ctx);"
+
+
+# F9-only read-only first-person camera diagnostics. The 0x20C field is a
+# CANDIDATE pitch angle; these hooks observe but DO NOT modify game state.
+# All four sites are in the existing bsfirstp overlay, not third-person camera.
+[[patches.hook]]
+func = "func_8080682C_bsfirstp"
+before_vram = 0x80806884
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 0);"
+
+[[patches.hook]]
+func = "func_8080682C_bsfirstp"
+before_vram = 0x808068D8
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 1);"
+
+[[patches.hook]]
+func = "func_808067B0_bsfirstp"
+before_vram = 0x808067CC
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 2);"
+
+[[patches.hook]]
+func = "func_808067B0_bsfirstp"
+before_vram = 0x808067D8
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 3);"
+
+
+# Stage-2 first-person pitch fixes. Both hooks modify only f0 (the angular
+# delta returned by their specific calculation). Manual look and target-to-
+# center correction are selected by func_808068E8_bsfirstp. These sites are
+# different from third-person camera hooks; C-button bit scaling is invalid.
+[[patches.hook]]
+func = "func_808069BC_bsfirstp"
+before_vram = 0x808069F0
+text = "tooie_breegull_hook_pitch_delta(rdram, ctx, 0);"
+
+[[patches.hook]]
+func = "func_808069FC_bsfirstp"
+before_vram = 0x80806AC0
+text = "tooie_breegull_hook_pitch_delta(rdram, ctx, 1);"
