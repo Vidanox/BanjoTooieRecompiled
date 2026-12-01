@@ -128,8 +128,8 @@ jobs:
           fetch-depth: 1
 
       - name: Apply the dependency patches
-        # Three of the four submodules are patched, and the game does not boot,
-        # or renders a black skybox, without them. See README "Dependencies".
+        # The submodules are patched, and the port does not build or run
+        # correctly without the patches. See README "Dependencies".
         run: python tools/setup_deps.py
 
       - name: Verify dependencies are in the required state

@@ -48,9 +48,9 @@ add_compile_definitions(
 
 # --- Runtime dependencies ---------------------------------------------------
 # The runtime repos are git submodules under lib/ (see .gitmodules and
-# README "Dependencies"). Three of them carry local patches that are *required*
-# for the game to boot and render; `tools/setup_deps.py` applies them from
-# patches/. Run it after cloning.
+# README "Dependencies"). They carry local patches that are *required* to boot,
+# render and build; `tools/setup_deps.py` applies them from patches/. Run it
+# after cloning.
 set(N64MODERNRUNTIME_DIR ${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime)
 set(RT64_DIR ${CMAKE_SOURCE_DIR}/lib/rt64)
 # RecompFrontend resolves `../../../../../patches/ui_funcs.h` relative to its own
@@ -108,6 +108,7 @@ set(SOURCES
     ${CMAKE_SOURCE_DIR}/src/recomp_api.cpp
     ${CMAKE_SOURCE_DIR}/src/register_overlays.cpp
     ${CMAKE_SOURCE_DIR}/src/rom_decompression.cpp
+    ${CMAKE_SOURCE_DIR}/src/stereo.cpp
     ${CMAKE_SOURCE_DIR}/rsp/n_aspMain.cpp
     # Banjo-Tooie is a CIC-NUS-6105 cartridge: the PIF challenge/response
     # protection is checked at runtime, so the SI DMA path needs the same

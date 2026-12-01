@@ -86,6 +86,8 @@ void tooie_rt64_push_player_bone(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_pop_player_bone(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_sky_scope(uint8_t* rdram, recomp_context* ctx, uint32_t stage);
 void tooie_rt64_sky_layer(uint8_t* rdram, recomp_context* ctx);
+void tooie_stereo_transition_scope(uint8_t* rdram, recomp_context* ctx,
+                                   uint32_t stage);
 void tooie_rt64_tag_projection(uint8_t* rdram, recomp_context* ctx,
                                uint32_t kind, uint32_t cursor_address);
 void tooie_dump(uint8_t* rdram, uint32_t addr);

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Fetch the runtime dependencies and apply the patches the port needs.
 
-Three of the four submodules under `lib/` carry local patches that the game
-requires: without them it either fails to boot or renders the skybox black.
-Upstream does not accept them (see README "Dependencies"), so they live in
-`patches/` and are applied to the submodule working trees here.
+The submodules under `lib/` carry local patches: fixes the game requires
+(without them it either fails to boot or renders the skybox black) and the
+stereoscopic 3D support. Upstream does not carry them (see README
+"Dependencies"), so they live in `patches/` and are applied to the submodule
+working trees here. A dependency may have several patches, applied in order.
 
     python tools/setup_deps.py            # fetch + patch
     python tools/setup_deps.py --check    # report state, change nothing
@@ -22,12 +23,13 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCHES = os.path.join(ROOT, "patches")
 
-# (submodule path, patch file). `None` means the dependency is used unmodified.
+# (submodule path, patch files in the order they apply).
 DEPS = [
-    ("lib/N64ModernRuntime", "N64ModernRuntime.patch"),
-    ("lib/rt64", "rt64.patch"),
-    ("lib/N64Recomp", "N64Recomp.patch"),
-    ("lib/RecompFrontend", None),
+    ("lib/N64ModernRuntime", ["N64ModernRuntime.patch"]),
+    ("lib/rt64", ["rt64.patch", "rt64_stereo.patch"]),
+    ("lib/rt64/src/contrib/plume", ["plume_stereo.patch"]),
+    ("lib/N64Recomp", ["N64Recomp.patch"]),
+    ("lib/RecompFrontend", ["RecompFrontend_stereo.patch"]),
 ]
 
 
@@ -40,15 +42,22 @@ def git(args, cwd=ROOT, check=True):
     return p
 
 
-def patch_state(dep_dir, patch):
-    """'applied', 'not-applied' or 'conflict' for one patch."""
-    reverse = git(["apply", "--check", "--reverse", patch], cwd=dep_dir, check=False)
-    if reverse.returncode == 0:
-        return "applied"
-    forward = git(["apply", "--check", patch], cwd=dep_dir, check=False)
-    if forward.returncode == 0:
-        return "not-applied"
-    return "conflict"
+def applies(dep_dir, patch, reverse=False):
+    args = ["apply", "--check"] + (["--reverse"] if reverse else [])
+    return git(args + [patch], cwd=dep_dir, check=False).returncode == 0
+
+
+def applied_count(dep_dir, patches):
+    """How many of the stacked patches are already in the working tree.
+
+    A later patch can change lines an earlier one added, after which the
+    earlier one no longer reverse-applies. So look for the last patch that does:
+    everything before it must be in place too.
+    """
+    for i in range(len(patches) - 1, -1, -1):
+        if applies(dep_dir, patches[i], reverse=True):
+            return i + 1
+    return 0
 
 
 def main():
@@ -67,40 +76,38 @@ def main():
             return 1
 
     failed = False
-    for dep, patch in DEPS:
+    width = max(len(dep) for dep, _ in DEPS) + 2
+    for dep, names in DEPS:
         dep_dir = os.path.join(ROOT, dep)
-        if not os.path.isdir(os.path.join(dep_dir, ".git")) and \
-           not os.path.isfile(os.path.join(dep_dir, ".git")):
-            print("%-24s MISSING -- run without --check to fetch" % dep)
+        label = dep.ljust(width)
+        if not os.path.exists(os.path.join(dep_dir, ".git")):
+            print("%sMISSING -- run without --check to fetch" % label)
             failed = True
             continue
 
-        if patch is None:
-            print("%-24s ok (used unmodified)" % dep)
+        paths = [os.path.join(PATCHES, name) for name in names]
+        done = applied_count(dep_dir, paths)
+
+        if done == len(paths):
+            print("%sok (%s already applied)" % (label, ", ".join(names)))
             continue
 
-        patch_path = os.path.join(PATCHES, patch)
-        state = patch_state(dep_dir, patch_path)
+        for name, path in zip(names[done:], paths[done:]):
+            if not applies(dep_dir, path):
+                print("%sCONFLICT -- %s neither applies nor reverse-applies.\n"
+                      "%sThe submodule is probably not at the commit the patch was "
+                      "generated against; check `git submodule status`."
+                      % (label, name, " " * width), file=sys.stderr)
+                failed = True
+                break
 
-        if state == "applied":
-            print("%-24s ok (%s already applied)" % (dep, patch))
-            continue
+            if opts.check:
+                print("%sPATCH NOT APPLIED (%s)" % (label, name))
+                failed = True
+                break
 
-        if state == "conflict":
-            print("%-24s CONFLICT -- %s neither applies nor reverse-applies.\n"
-                  "%sThe submodule is probably not at the commit the patch was "
-                  "generated against; check `git submodule status`."
-                  % (dep, patch, " " * 26), file=sys.stderr)
-            failed = True
-            continue
-
-        if opts.check:
-            print("%-24s PATCH NOT APPLIED (%s)" % (dep, patch))
-            failed = True
-            continue
-
-        git(["apply", patch_path], cwd=dep_dir)
-        print("%-24s patched with %s" % (dep, patch))
+            git(["apply", path], cwd=dep_dir)
+            print("%spatched with %s" % (label, name))
 
     if failed:
         print("\nDependencies are not in the required state.", file=sys.stderr)

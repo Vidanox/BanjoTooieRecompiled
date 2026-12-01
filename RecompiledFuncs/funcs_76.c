@@ -1276,6 +1276,7 @@ L_80800314:
 RECOMP_FUNC void gctransitionDll_entrypoint_0(uint8_t* rdram, recomp_context* ctx) {
     uint64_t hi = 0, lo = 0, result = 0;
     int c1cs = 0;
+    tooie_stereo_transition_scope(rdram, ctx, 1);
     // 0x80800324: addiu       $sp, $sp, -0x70
     ctx->r29 = ADD32(ctx->r29, -0X70);
     // 0x80800328: sw          $ra, 0x24($sp)
@@ -2375,6 +2376,7 @@ L_80800870:
     ctx->r16 = MEM_W(ctx->r29, 0X20);
     // 0x80800874: addiu       $sp, $sp, 0x70
     ctx->r29 = ADD32(ctx->r29, 0X70);
+    tooie_stereo_transition_scope(rdram, ctx, 2);
     // 0x80800878: jr          $ra
     // 0x8080087C: nop
 

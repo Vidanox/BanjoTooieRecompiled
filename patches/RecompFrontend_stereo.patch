@@ -1,0 +1,161 @@
+diff --git a/recompui/include/recompui/renderer.h b/recompui/include/recompui/renderer.h
+index 33f79ab..9ee929f 100644
+--- a/recompui/include/recompui/renderer.h
++++ b/recompui/include/recompui/renderer.h
+@@ -49,6 +49,21 @@ namespace recompui {
+         bool RT64SamplePositionsSupported();
+         bool RT64HighPrecisionFBEnabled();
+ 
++        // Pushes stereoscopic 3D parameters that the active render context picks up
++        // before its next display list. Safe to call from any thread.
++        //   separation:   0..50 slider value.
++        //   convergence:  tenths of the 0.1..50 slider (1..500).
++        //   hudDepth:     0..100, 50 = screen plane.
++        //   autoConvergence: let the renderer's depth measurement pull the screen
++        //     plane in when geometry pops out past the comfort target. The
++        //     convergence slider stays the farthest it goes.
++        //   comfortTargetBiased: permitted pop-out in thousandths of screen width
++        //     (-50..60), biased by +50 so it travels unsigned.
++        //   ghostContrast (100 = off) and ghostBlackFloor (0 = off): crosstalk
++        //     reduction in the compose shader.
++        // MSAA is turned off while the mode is not Off, as the two are incompatible.
++        void set_stereo_config(RT64::UserConfiguration::StereoMode mode, uint32_t separation, uint32_t convergence, uint32_t hudDepth, bool autoConvergence, uint32_t comfortTargetBiased, uint32_t ghostContrast, uint32_t ghostBlackFloor);
++
+         void trigger_texture_pack_update();
+         void enable_texture_pack(const recomp::mods::ModContext& context, const recomp::mods::ModHandle& mod);
+         void disable_texture_pack(const recomp::mods::ModHandle& mod);
+diff --git a/recompui/src/renderer/rt64_render_context.cpp b/recompui/src/renderer/rt64_render_context.cpp
+index a7954c7..b34a232 100644
+--- a/recompui/src/renderer/rt64_render_context.cpp
++++ b/recompui/src/renderer/rt64_render_context.cpp
+@@ -1,3 +1,4 @@
++#include <atomic>
+ #include <memory>
+ #include <cstring>
+ #include <variant>
+@@ -47,6 +48,31 @@ using TexturePackAction = std::variant<TexturePackEnableAction, TexturePackDisab
+ 
+ static moodycamel::ConcurrentQueue<TexturePackAction> texture_pack_action_queue;
+ 
++// Stereo state pushed by set_stereo_config() and consumed on the graphics thread.
++// Each atomic lands coherently without a mutex.
++//   stereo_config_packed:
++//     bits [15:0]  separation slider (0..50)
++//     bits [31:16] convergence in tenths (1..500)
++//     bits [47:32] mode (StereoMode enum value)
++//     bits [63:48] HUD depth slider (0..100)
++//   stereo_auto_packed:
++//     bits [7:0]   comfort target biased by +50
++//     bit  [8]     auto convergence
++//     bits [16:9]  ghost contrast (100 = off)
++//     bits [24:17] ghost black floor (0 = off)
++// The second starts at its no-op values (contrast 100, comfort target 0).
++static std::atomic<uint64_t> stereo_config_packed{0};
++static std::atomic<uint32_t> stereo_auto_packed{(100u << 9) | 50u};
++
++// Graphics thread only.
++static bool stereo_active = false;
++static uint64_t stereo_applied_config = UINT64_MAX;
++static uint32_t stereo_applied_auto = UINT32_MAX;
++
++static RT64::UserConfiguration::StereoMode unpack_stereo_mode(uint64_t packed) {
++    return static_cast<RT64::UserConfiguration::StereoMode>((packed >> 32) & 0xFFFFu);
++}
++
+ unsigned int MI_INTR_REG = 0;
+ 
+ unsigned int DPC_START_REG = 0;
+@@ -172,7 +198,10 @@ void set_application_user_config(RT64::Application* application, const ultramode
+     }
+ 
+     application->userConfig.aspectRatio = to_rt64(config.ar_option);
+-    application->userConfig.antialiasing = to_rt64(config.msaa_option);
++    // MSAA is incompatible with stereo: the right eye would never be rendered and
++    // the auto convergence depth sampler skips multisampled targets.
++    application->userConfig.antialiasing = stereo_active ?
++        RT64::UserConfiguration::Antialiasing::None : to_rt64(config.msaa_option);
+     application->userConfig.refreshRate = to_rt64(config.rr_option);
+     application->userConfig.refreshRateTarget = config.rr_manual_value;
+     application->userConfig.internalColorFormat = to_rt64(config.hpfb_option);
+@@ -275,6 +304,9 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+ 
+     // Set initial user config settings based on the current settings.
+     auto& cur_config = ultramodern::renderer::get_graphics_config();
++    stereo_active = unpack_stereo_mode(stereo_config_packed.load()) != RT64::UserConfiguration::StereoMode::Off;
++    stereo_applied_config = UINT64_MAX;
++    stereo_applied_auto = UINT32_MAX;
+     set_application_user_config(app.get(), cur_config);
+     app->userConfig.developerMode = debug;
+     // Force gbi depth branches to prevent LODs from kicking in.
+@@ -337,8 +369,47 @@ renderer::RT64Context::RT64Context(uint8_t* rdram, ultramodern::renderer::Window
+ 
+ renderer::RT64Context::~RT64Context() = default;
+ 
++static void apply_pending_stereo_config(RT64::Application *app) {
++    const uint64_t packed = stereo_config_packed.load();
++    const uint32_t auto_packed = stereo_auto_packed.load();
++    if ((packed == stereo_applied_config) && (auto_packed == stereo_applied_auto)) {
++        return;
++    }
++
++    const RT64::UserConfiguration::StereoMode mode = unpack_stereo_mode(packed);
++    const uint32_t convergence = static_cast<uint32_t>((packed >> 16) & 0xFFFFu);
++    app->userConfig.stereoMode = mode;
++    app->userConfig.stereoSeparation = static_cast<uint32_t>(packed & 0xFFFFu);
++    app->userConfig.stereoConvergence = convergence;
++    app->userConfig.stereoConvergenceManual = convergence;
++    app->userConfig.stereoHudDepth = static_cast<uint32_t>((packed >> 48) & 0xFFFFu);
++    app->userConfig.stereoComfortTarget = int32_t(auto_packed & 0xFFu) - 50;
++    app->userConfig.stereoAutoConvergence = (auto_packed >> 8) & 1u;
++    app->userConfig.stereoGhostContrast = (auto_packed >> 9) & 0xFFu;
++    app->userConfig.stereoGhostBlackFloor = (auto_packed >> 17) & 0xFFu;
++
++    // Turn MSAA off while stereo is on and restore the user's choice afterwards.
++    stereo_active = mode != RT64::UserConfiguration::StereoMode::Off;
++    const RT64::UserConfiguration::Antialiasing antialiasing = stereo_active ?
++        RT64::UserConfiguration::Antialiasing::None :
++        to_rt64(ultramodern::renderer::get_graphics_config().msaa_option);
++    const bool msaa_changed = antialiasing != app->userConfig.antialiasing;
++    app->userConfig.antialiasing = antialiasing;
++
++    // Stereo alone doesn't change the layout of render targets, so framebuffers
++    // are only discarded along with a change of sample count.
++    app->updateUserConfig(msaa_changed);
++    if (msaa_changed) {
++        app->updateMultisampling();
++    }
++
++    stereo_applied_config = packed;
++    stereo_applied_auto = auto_packed;
++}
++
+ void renderer::RT64Context::send_dl(const OSTask* task) {
+     check_texture_pack_actions();
++    apply_pending_stereo_config(app.get());
+     app->state->rsp->reset();
+     app->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFF, task->t.ucode_data & 0x3FFFFFF, true);
+     app->processDisplayLists(app->core.RDRAM, task->t.data_ptr & 0x3FFFFFF, 0, true);
+@@ -506,6 +577,23 @@ bool renderer::RT64HighPrecisionFBEnabled() {
+     return high_precision_fb_enabled;
+ }
+ 
++void renderer::set_stereo_config(RT64::UserConfiguration::StereoMode mode, uint32_t separation, uint32_t convergence, uint32_t hudDepth, bool autoConvergence, uint32_t comfortTargetBiased, uint32_t ghostContrast, uint32_t ghostBlackFloor) {
++    separation = std::clamp<uint32_t>(separation, 0, 50);
++    convergence = std::clamp<uint32_t>(convergence, 1, 500);
++    hudDepth = std::clamp<uint32_t>(hudDepth, 0, 100);
++    comfortTargetBiased = std::clamp<uint32_t>(comfortTargetBiased, 0, 110);
++    ghostContrast = std::clamp<uint32_t>(ghostContrast, 0, 100);
++    ghostBlackFloor = std::clamp<uint32_t>(ghostBlackFloor, 0, 100);
++
++    stereo_config_packed.store(
++        (static_cast<uint64_t>(hudDepth) << 48) |
++        (static_cast<uint64_t>(static_cast<uint32_t>(mode) & 0xFFFFu) << 32) |
++        (static_cast<uint64_t>(convergence) << 16) |
++        static_cast<uint64_t>(separation));
++    stereo_auto_packed.store(comfortTargetBiased | (autoConvergence ? (1u << 8) : 0u) |
++        (ghostContrast << 9) | (ghostBlackFloor << 17));
++}
++
+ void renderer::trigger_texture_pack_update() {
+     texture_pack_action_queue.enqueue(TexturePackUpdateAction{});
+ }

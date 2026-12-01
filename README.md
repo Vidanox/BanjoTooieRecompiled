@@ -21,6 +21,7 @@ widescreen, high refresh rates, and an in-game settings menu.
 * [Status](#status)
 * [System Requirements](#system-requirements)
 * [Dependencies](#dependencies)
+* [Stereoscopic 3D](#stereoscopic-3d)
 * [Building](#building)
 * [Running](#running)
 * [Releases](#releases)
@@ -64,12 +65,12 @@ repositories.
 | `lib/N64ModernRuntime` | [N64Recomp/N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) | GPL-3.0 | **Yes** |
 | `lib/rt64` | [rt64/rt64](https://github.com/rt64/rt64) | MIT | **Yes** |
 | `lib/N64Recomp` | [N64Recomp/N64Recomp](https://github.com/N64Recomp/N64Recomp) | MIT | **Yes** |
-| `lib/RecompFrontend` | [N64Recomp/RecompFrontend](https://github.com/N64Recomp/RecompFrontend) | see note below | No |
+| `lib/RecompFrontend` | [N64Recomp/RecompFrontend](https://github.com/N64Recomp/RecompFrontend) | see note below | **Yes** |
 
 ### ⚠ The patches are required
 
-Three of the four dependencies are patched, and **the game does not work
-without them**:
+All four dependencies are patched. **The game does not work without the first
+three**, and the stereoscopic 3D patches are needed to build the port:
 
 * **`N64ModernRuntime`** — a thread-queue corruption bug (a queue walk that
   never advanced, and duplicate inserts that made a thread point at itself) and
@@ -82,6 +83,10 @@ without them**:
   (jump-table relocation, overlay link-base handling, `R_MIPS_26`
   reconstruction, and `cop0 Count` support), plus batched failure reporting and
   content-skip output writing.
+* **Stereoscopic 3D** — `rt64_stereo.patch` (two-eye rendering, applied on top
+  of `rt64.patch`), `plume_stereo.patch` (a texture readback `rt64` needs, in
+  its nested `plume` submodule) and `RecompFrontend_stereo.patch` (passes the
+  settings to the renderer). See "Stereoscopic 3D" below.
 
 They live in [`patches/`](patches/) as ordinary `.patch` files, generated against
 the exact submodule commits this repository pins. `tools/setup_deps.py` applies
@@ -95,7 +100,7 @@ python tools/setup_deps.py --check  # report state, change nothing
 It is idempotent and reports a conflict rather than forcing a patch that does
 not apply.
 
-⚠ **`git status` will always show the three patched submodules as modified.**
+⚠ **`git status` will always show the patched submodules as modified.**
 That is expected and correct: the gitlink points at the pinned upstream commit
 while the working tree carries the patch as uncommitted changes. It also means
 `git submodule update` reverts the patches — run `tools/setup_deps.py` again
@@ -108,6 +113,29 @@ included as a submodule **because it ships no license file**, which means it
 cannot be redistributed here in any form — a submodule is a reference to
 upstream, not a copy. If you are reusing this project's structure for another
 port, resolve that yourself.
+
+## Stereoscopic 3D
+
+**Settings → Graphics → Stereoscopic 3D** renders the world from two viewpoints:
+side by side, top and bottom, row or column interlaced, checkerboard, or
+red/cyan anaglyph. It is off by default. Separation, convergence, HUD depth,
+auto convergence with its comfort target, and two anti-ghosting controls appear
+once a mode is selected. MSAA is turned off while stereo is on, and GPU cost
+roughly doubles.
+
+The renderer work is ported from
+[oneup03/BanjoRecomp3D](https://github.com/oneup03/BanjoRecomp3D) and its
+[rt64](https://github.com/oneup03/rt64),
+[RecompFrontend](https://github.com/oneup03/RecompFrontend) and
+[plume](https://github.com/oneup03/plume) forks. Differences here:
+
+* LeiaSR displays are not offered, as the build does not include their SDK.
+* Full-width screen rectangles are not moved by HUD depth, and the rectangle
+  offset scales with separation like the rest of the HUD.
+* Screen transitions stay flat at screen depth.
+* The game's frustum culling is widened slightly while stereo is on.
+* Banjo-Kazooie's game-code patches (HUD tagging, particles, level of detail)
+  are not ported, so some Tooie effects may sit at an odd depth.
 
 ## Building
 
@@ -328,14 +356,14 @@ BanjoTooieRecomp/
 │   └── menu.png            launcher wallpaper
 ├── decomp/                 symbol/relocation tables from the WIP decompilation
 ├── flatpak/                Flatpak packaging: manifest, desktop entry, metainfo
-├── patches/                the three dependency patches
+├── patches/                the dependency patches
 ├── lib/                    dependencies as git submodules
 └── tools/                  build and diagnostics scripts (see below)
 ```
 
 **Before changing anything, read [`AGENTS.md`](AGENTS.md).** It records why the
 code is shaped the way it is — the overlay subsystem, the boundary-detection
-rules, the three dependency patches, and the traps that cost real time to find.
+rules, the dependency patches, and the traps that cost real time to find.
 
 Useful `tools/` scripts:
 

@@ -1,0 +1,2925 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 79dfc38..6b7c073 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -390,6 +390,9 @@ set (SOURCES
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_upscaler.cpp"
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_vertex_processor.cpp"
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_vi_renderer.cpp"
++    "${PROJECT_SOURCE_DIR}/src/render/rt64_stereo_renderer.cpp"
++    "${PROJECT_SOURCE_DIR}/src/render/rt64_stereo_depth_sampler.cpp"
++    "${PROJECT_SOURCE_DIR}/src/render/rt64_leiasr_weaver.cpp"
+ 
+     "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset.cpp"
+     "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset_draw_call.cpp"
+@@ -548,6 +551,7 @@ build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/Textu
+ build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples8XPS.hlsl" "-D SAMPLES_8X")
+ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSRegular.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
++build_pixel_shader(  rt64 "src/shaders/StereoComposePS.hlsl")
+ build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
+ build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
+diff --git a/src/common/rt64_user_configuration.cpp b/src/common/rt64_user_configuration.cpp
+index cc35442..877df87 100644
+--- a/src/common/rt64_user_configuration.cpp
++++ b/src/common/rt64_user_configuration.cpp
+@@ -29,6 +29,12 @@ namespace RT64 {
+         j["hardwareResolve"] = cfg.hardwareResolve;
+         j["idleWorkActive"] = cfg.idleWorkActive;
+         j["developerMode"] = cfg.developerMode;
++        j["stereoMode"] = cfg.stereoMode;
++        j["stereoSeparation"] = cfg.stereoSeparation;
++        j["stereoConvergence"] = cfg.stereoConvergence;
++        j["stereoHudDepth"] = cfg.stereoHudDepth;
++        j["stereoGhostContrast"] = cfg.stereoGhostContrast;
++        j["stereoGhostBlackFloor"] = cfg.stereoGhostBlackFloor;
+     }
+ 
+     void from_json(const json &j, UserConfiguration &cfg) {
+@@ -52,6 +58,12 @@ namespace RT64 {
+         cfg.hardwareResolve = j.value("hardwareResolve", defaultCfg.hardwareResolve);
+         cfg.idleWorkActive = j.value("idleWorkActive", defaultCfg.idleWorkActive);
+         cfg.developerMode = j.value("developerMode", defaultCfg.developerMode);
++        cfg.stereoMode = j.value("stereoMode", defaultCfg.stereoMode);
++        cfg.stereoSeparation = j.value("stereoSeparation", defaultCfg.stereoSeparation);
++        cfg.stereoConvergence = j.value("stereoConvergence", defaultCfg.stereoConvergence);
++        cfg.stereoHudDepth = j.value("stereoHudDepth", defaultCfg.stereoHudDepth);
++        cfg.stereoGhostContrast = j.value("stereoGhostContrast", defaultCfg.stereoGhostContrast);
++        cfg.stereoGhostBlackFloor = j.value("stereoGhostBlackFloor", defaultCfg.stereoGhostBlackFloor);
+     }
+ 
+     template <typename T>
+@@ -83,6 +95,15 @@ namespace RT64 {
+         hardwareResolve = HardwareResolve::Automatic;
+         idleWorkActive = true;
+         developerMode = false;
++        stereoMode = StereoMode::Off;
++        stereoSeparation = 10;
++        stereoConvergence = 200;   // tenths -> 20.0
++        stereoHudDepth = 35;
++        stereoGhostContrast = 100;
++        stereoGhostBlackFloor = 0;
++        stereoAutoConvergence = 0;
++        stereoConvergenceManual = 200;
++        stereoComfortTarget = 0;
+     }
+ 
+     void UserConfiguration::validate() {
+@@ -97,6 +118,15 @@ namespace RT64 {
+         clampEnum<RefreshRate>(refreshRate);
+         clampEnum<InternalColorFormat>(internalColorFormat);
+         clampEnum<HardwareResolve>(hardwareResolve);
++        clampEnum<StereoMode>(stereoMode);
++        stereoSeparation = std::clamp<uint32_t>(stereoSeparation, 0, 50);
++        stereoConvergence = std::clamp<uint32_t>(stereoConvergence, 1, 500);
++        stereoAutoConvergence = (stereoAutoConvergence != 0) ? 1 : 0;
++        stereoConvergenceManual = std::clamp<uint32_t>(stereoConvergenceManual, 1, 500);
++        stereoComfortTarget = std::clamp<int32_t>(stereoComfortTarget, -50, 60);
++        stereoHudDepth = std::clamp<uint32_t>(stereoHudDepth, 0, 100);
++        stereoGhostContrast = std::clamp<uint32_t>(stereoGhostContrast, 0, 100);
++        stereoGhostBlackFloor = std::clamp<uint32_t>(stereoGhostBlackFloor, 0, 100);
+         resolutionMultiplier = std::clamp<double>(resolutionMultiplier, 0.0f, ResolutionMultiplierLimit);
+         downsampleMultiplier = std::clamp<int>(downsampleMultiplier, 1, ResolutionMultiplierLimit);
+         aspectTarget = std::clamp<double>(aspectTarget, 0.1f, 100.0f);
+diff --git a/src/common/rt64_user_configuration.h b/src/common/rt64_user_configuration.h
+index 4857f22..d0a8bfb 100644
+--- a/src/common/rt64_user_configuration.h
++++ b/src/common/rt64_user_configuration.h
+@@ -83,6 +83,18 @@ namespace RT64 {
+             OptionCount
+         };
+ 
++        enum class StereoMode {
++            Off,
++            SideBySide,
++            TopAndBottom,
++            RowInterlaced,
++            ColumnInterlaced,
++            Checkerboard,
++            Anaglyph,
++            LeiaSR,
++            OptionCount
++        };
++
+         GraphicsAPI graphicsAPI;
+         Resolution resolution;
+         DisplayBuffering displayBuffering;
+@@ -102,6 +114,41 @@ namespace RT64 {
+         HardwareResolve hardwareResolve;
+         bool idleWorkActive;
+         bool developerMode;
++        StereoMode stereoMode;
++        // Slider values set from the host application; converted to world-space
++        // units by the renderer. Separation is 0..50 (0..0.10 of screen width).
++        // Convergence is in TENTHS of its slider, 1..500 (= 0.1..50), so the
++        // slider can step below 1 without this bridge going floating point.
++        uint32_t stereoSeparation;
++        uint32_t stereoConvergence;
++        // HUD/textbox depth slider. 50 = screen plane (mono). Below 50 the HUD
++        // is pushed behind the screen; above 50 it pops out toward the viewer.
++        uint32_t stereoHudDepth;
++        // Ghost-reduction (anti-crosstalk) range compression applied by the
++        // stereo compose shader. Every stereo display leaks part of each eye's
++        // image into the other, and how visible that leak is depends on the
++        // brightness difference between the eyes, so compressing the range
++        // before the image reaches the display reduces what's visible.
++        //   stereoGhostContrast:   0..100 percent. 100 = off (no squeeze).
++        //   stereoGhostBlackFloor: 0..100 percent. 0 = off (no lift).
++        // Both are exact no-ops at their defaults and the shader skips the
++        // math entirely when they're both there.
++        uint32_t stereoGhostContrast;
++        uint32_t stereoGhostBlackFloor;
++        // The depth-driven convergence loop's inputs, pushed by the host each
++        // frame rather than serialised (the saved state lives in the game's
++        // own config). Non-zero while the user's Auto Convergence toggle is
++        // on; gates the loop in the workload queue.
++        uint32_t stereoAutoConvergence;
++        // The user's convergence slider as configured (tenths, like
++        // stereoConvergence), before the depth loop pulls it in. The loop's
++        // CEILING: it only ever moves the screen plane closer, never further.
++        uint32_t stereoConvergenceManual;
++        // Comfort budget for the loop, in thousandths of screen width of
++        // permitted pop-out. SIGNED: 0 puts the screen plane exactly on the
++        // nearest object, and negative values pull it in FRONT of the nearest
++        // object so the whole scene sits behind the screen.
++        int32_t stereoComfortTarget;
+ 
+         UserConfiguration();
+         void validate();
+@@ -170,6 +217,17 @@ namespace RT64 {
+         { UserConfiguration::HardwareResolve::Automatic, "Automatic" }
+     });
+ 
++    NLOHMANN_JSON_SERIALIZE_ENUM(UserConfiguration::StereoMode, {
++        { UserConfiguration::StereoMode::Off, "Off" },
++        { UserConfiguration::StereoMode::SideBySide, "SideBySide" },
++        { UserConfiguration::StereoMode::TopAndBottom, "TopAndBottom" },
++        { UserConfiguration::StereoMode::RowInterlaced, "RowInterlaced" },
++        { UserConfiguration::StereoMode::ColumnInterlaced, "ColumnInterlaced" },
++        { UserConfiguration::StereoMode::Checkerboard, "Checkerboard" },
++        { UserConfiguration::StereoMode::Anaglyph, "Anaglyph" },
++        { UserConfiguration::StereoMode::LeiaSR, "LeiaSR" }
++    });
++
+     struct ConfigurationJSON {
+         static bool read(UserConfiguration &cfg, std::istream &stream);
+         static bool write(const UserConfiguration &cfg, std::ostream &stream);
+diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
+index 7de5b69..d5eb14b 100644
+--- a/src/hle/rt64_present_queue.cpp
++++ b/src/hle/rt64_present_queue.cpp
+@@ -9,6 +9,10 @@
+ 
+ #include "rt64_workload_queue.h"
+ 
++#ifdef LEIASR_SUPPORTED
++#   include "contrib/plume/plume_d3d12.h"
++#endif
++
+ namespace RT64 {
+     // PresentQueue
+ 
+@@ -87,6 +91,7 @@ namespace RT64 {
+         this->ext = ext;
+ 
+         viRenderer = std::make_unique<VIRenderer>();
++        stereoRenderer = std::make_unique<StereoRenderer>();
+ 
+         presentThreadRunning = true;
+         presentThread = new std::thread(&PresentQueue::threadLoop, this);
+@@ -344,14 +349,359 @@ namespace RT64 {
+                 commandList->setFramebuffer(swapChainFramebuffer);
+                 commandList->clearColor();
+ 
++                // Tracks whether the LeiaSR weaver consumed the SbS intermediate
++                // and wrote the final image to the swap chain itself. Hoisted out
++                // of the inner stereo branch because the UI-overlay block below
++                // needs to know (UI was already composed into the weaved image,
++                // so don't run the post-weave SbS overlay again).
++                bool composedThroughWeaver = false;
++
+                 if (renderParams.texture != nullptr) {
+                     commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(renderParams.texture, RenderTextureLayout::SHADER_READ));
+-                    viRenderer->render(renderParams);
++
++                    // Branch on stereoMode. The mono path is unchanged. For stereo, we
++                    // pair the natural color target (Left eye) with stereoRightColorTarget
++                    // (Right eye, populated by the workload thread's second pass) and let
++                    // StereoCompose pack them into the requested layout. If the right-eye
++                    // target hasn't been populated yet (first stereo frame, or any frame
++                    // where the workload couldn't run the second pass), we fall back to
++                    // binding the left texture to both slots.
++                    const auto stereoMode = ext.sharedResources->userConfig.stereoMode;
++                    if (stereoMode != UserConfiguration::StereoMode::Off) {
++                        RenderTexture *rightTexture = renderParams.texture;
++                        uint32_t rightTextureWidth = renderParams.textureWidth;
++                        uint32_t rightTextureHeight = renderParams.textureHeight;
++                        // Pick the right-eye target that matches whatever left-eye color
++                        // target this present iteration is using: interpolatedTargets[i]
++                        // pairs with stereoRightInterpolatedTargets[i]; the natural
++                        // target pairs with stereoRightColorTarget.
++                        RenderTarget *rightTarget = nullptr;
++                        if ((framesToPresent > 1) && (usingMSAA || (i > 0))) {
++                            const uint32_t targetIndex = usingMSAA ? i : (i - 1);
++                            auto &rightSlots = ext.sharedResources->stereoRightInterpolatedTargets;
++                            if (targetIndex < rightSlots.size()) {
++                                rightTarget = rightSlots[targetIndex].get();
++                            }
++                        }
++                        else {
++                            rightTarget = ext.sharedResources->stereoRightColorTarget.get();
++                        }
++                        if (rightTarget != nullptr) {
++                            const bool useRightDownsampling = (rightTarget->downsampleMultiplier > 1);
++                            if (useRightDownsampling) {
++                                rightTarget->downsampleTarget(ext.presentGraphicsWorker, ext.shaderLibrary);
++                                rightTexture = rightTarget->downsampledTexture.get();
++                                rightTextureWidth = rightTarget->width / rightTarget->downsampleMultiplier;
++                                rightTextureHeight = rightTarget->height / rightTarget->downsampleMultiplier;
++                            }
++                            else {
++                                rightTarget->resolveTarget(ext.presentGraphicsWorker, ext.shaderLibrary);
++                                rightTexture = rightTarget->getResolvedTexture();
++                                rightTextureWidth = rightTarget->width;
++                                rightTextureHeight = rightTarget->height;
++                            }
++                            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(rightTexture, RenderTextureLayout::SHADER_READ));
++                        }
++
++                        StereoRenderer::RenderParams stereoParams;
++                        stereoParams.device = renderParams.device;
++                        stereoParams.commandList = renderParams.commandList;
++                        stereoParams.leftTexture = renderParams.texture;
++                        stereoParams.rightTexture = rightTexture;
++                        stereoParams.swapChain = renderParams.swapChain;
++                        stereoParams.shaderLibrary = renderParams.shaderLibrary;
++                        stereoParams.textureFormat = renderParams.textureFormat;
++                        stereoParams.resolutionScale = renderParams.resolutionScale;
++                        stereoParams.downsamplingScale = renderParams.downsamplingScale;
++                        stereoParams.textureWidth = renderParams.textureWidth;
++                        stereoParams.textureHeight = renderParams.textureHeight;
++                        stereoParams.stereoMode = stereoMode;
++                        stereoParams.vi = renderParams.vi;
++                        stereoParams.removeBlackBorders = renderParams.removeBlackBorders;
++                        // Always fill the full target for stereo: VIRenderer's
++                        // letterbox math would otherwise pillar/letterbox the
++                        // SbS/TaB image inside the swap chain, which breaks
++                        // full-SbS AR glasses (they need the whole frame),
++                        // 3D-TV row interlacing (rows must align with screen
++                        // scanlines), and the LeiaSR compose intermediate
++                        // (the weaver wants a packed-stereo input texture).
++                        // Run the game in fullscreen + auto resolution to get
++                        // the swap chain at the desktop's native size.
++                        stereoParams.fillFullTarget = true;
++
++                        // Forward the workload's aspectRatioScale so the
++                        // compose shader can crop each eye slot to the
++                        // content area of the eye texture. resolutionScale
++                        // is { multiplier * aspectRatioScale, multiplier },
++                        // so x/y recovers the original aspectRatioScale.
++                        // Defaults to 1 if resolution scale isn't available
++                        // yet (early frames), which makes the shader treat
++                        // the eye texture as fully filled.
++                        const auto resScale = ext.sharedResources->resolutionScale;
++                        const float resScaleX = static_cast<float>(resScale.x);
++                        const float resScaleY = static_cast<float>(resScale.y);
++                        stereoParams.aspectRatioScale = (resScaleY > 1e-6f) ? (resScaleX / resScaleY) : 1.0f;
++
++                        // Ghost reduction. Sliders are percentages; the shader
++                        // wants a contrast multiplier and a black floor in
++                        // [0,1]. 100 / 0 are the exact no-ops.
++                        const auto &stereoCfg = ext.sharedResources->userConfig;
++                        stereoParams.ghostContrast = float(stereoCfg.stereoGhostContrast) / 100.0f;
++                        stereoParams.ghostBlackFloor = float(stereoCfg.stereoGhostBlackFloor) / 100.0f;
++
++#                   ifdef LEIASR_SUPPORTED
++                        // LeiaSR weaving requires D3D12 and the SR Platform
++                        // service. When all of that is in place: compose SbS
++                        // into a desktop-resolution intermediate, then hand
++                        // that texture to the lenticular weaver which writes
++                        // to the swap chain instead of us. If anything's
++                        // missing we silently fall through to the regular
++                        // SbS-to-swap-chain compose below.
++                        if ((stereoMode == UserConfiguration::StereoMode::LeiaSR) &&
++                            (ext.createdGraphicsAPI == UserConfiguration::GraphicsAPI::D3D12) &&
++                            (ext.appWindow != nullptr) && (ext.appWindow->windowHandle != nullptr)) {
++                            // Attempt one-shot SDK init. Failure (SR Platform
++                            // service missing, etc.) sets leiaSRInitAttempted
++                            // so we don't keep retrying every frame.
++                            if (!leiaSRWeaver.isAvailable() && !leiaSRInitAttempted) {
++                                auto *d3dDevice = static_cast<plume::D3D12Device *>(ext.device);
++                                leiaSRWeaver.initialize(d3dDevice ? d3dDevice->d3d : nullptr, ext.appWindow->windowHandle);
++                                leiaSRInitAttempted = true;
++                            }
++
++                            if (leiaSRWeaver.isAvailable()) {
++                                // Aurora's IDX12Weaver1 integration ships the working convention:
++                                //   - SBS input texture is 2*perEyeW × perEyeH (full-SbS layout)
++                                //   - setInputViewTexture is told the FULL TEXTURE WIDTH (2*W)
++                                //   - setViewport is the PER-EYE output dims (= swap chain)
++                                // ref: dusklight3D/extern/aurora/lib/webgpu/leiasr.cpp create_shared_pair + weave.
++                                //
++                                // The per-eye view is the swap chain (each eye fills the display
++                                // through the lens), so the intermediate is twice the swap chain
++                                // wide. Passing perEyeW (half of textureWidth) instead would
++                                // cause the SDK to render at 2*perEyeW = 2*swapW internally and
++                                // the swap-chain-sized viewport would show only the left half.
++                                const uint32_t perEyeW   = ext.swapChain->getWidth();
++                                const uint32_t perEyeH   = ext.swapChain->getHeight();
++                                const uint32_t sbsW      = perEyeW * 2u;
++                                const uint32_t sbsH      = perEyeH;
++                                if ((leiaSRComposeTexture == nullptr) || (leiaSRComposeWidth != sbsW) || (leiaSRComposeHeight != sbsH)) {
++                                    const RenderFormat composeFormat = RenderFormat::R8G8B8A8_UNORM;
++                                    RenderClearValue composeClear = RenderClearValue::Color(RenderColor(0.0f, 0.0f, 0.0f, 1.0f), composeFormat);
++                                    leiaSRComposeTexture = ext.device->createTexture(RenderTextureDesc::ColorTarget(sbsW, sbsH, composeFormat, RenderMultisampling(), &composeClear));
++                                    const RenderTexture *composeAttachment = leiaSRComposeTexture.get();
++                                    leiaSRComposeFramebuffer = ext.device->createFramebuffer(RenderFramebufferDesc(&composeAttachment, 1));
++                                    leiaSRComposeWidth  = sbsW;
++                                    leiaSRComposeHeight = sbsH;
++                                }
++
++                                // 1. Compose SbS-packed stereo into the 2*perEyeW × perEyeH
++                                //    intermediate. Force stereoMode = SideBySide so the shader
++                                //    produces the horizontal-split layout the weaver expects,
++                                //    and fillFullTarget so there's no letterbox inset eating
++                                //    into either eye half. The viewport drives the shader
++                                //    across the full sbsW × sbsH region — case 1's `uv.x < 0.5`
++                                //    places the left eye in [0, perEyeW) and the right eye in
++                                //    [perEyeW, sbsW), each at full per-eye resolution.
++                                commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(leiaSRComposeTexture.get(), RenderTextureLayout::COLOR_WRITE));
++                                commandList->setFramebuffer(leiaSRComposeFramebuffer.get());
++                                commandList->clearColor();
++
++                                StereoRenderer::RenderParams composeParams = stereoParams;
++                                composeParams.stereoMode    = UserConfiguration::StereoMode::SideBySide;
++                                composeParams.targetWidth   = sbsW;
++                                composeParams.targetHeight  = sbsH;
++                                composeParams.fillFullTarget = true;
++                                // aspectRatioScale inherited via the copy so the LeiaSR
++                                // intermediate also crops to the eye content area instead of
++                                // feeding pillarbox-laden frames to the weaver.
++                                stereoRenderer->render(composeParams);
++
++                                // 2. Composite the Configuration GUI into the SAME SbS intermediate
++                                //    BEFORE the weave. If we instead drew the UI to the swap chain
++                                //    after weaving (the path other stereo modes take), the StereoCompose
++                                //    pass would emit a literal SbS UI on top of the already-weaved game
++                                //    — two visible copies of every UI element through the lenticular.
++                                //    Instead we render UI to an off-screen texture, then alpha-blend
++                                //    it into the SbS intermediate at zero parallax (left=right=UI), so
++                                //    the weaver sees game + UI as a single SbS image and produces one
++                                //    correctly-interleaved on-screen result.
++                                RenderHookDraw *leiaDrawHook = GetRenderHookDraw();
++                                if (leiaDrawHook != nullptr) {
++                                    // UI texture sized to a single eye view (= swap chain).
++                                    // The SbS overlay step below mirrors it into both halves
++                                    // of the 2*perEyeW × perEyeH intermediate at zero parallax.
++                                    const uint32_t uiWidth  = perEyeW;
++                                    const uint32_t uiHeight = perEyeH;
++                                    if ((stereoUITexture == nullptr) || (stereoUITextureWidth != uiWidth) || (stereoUITextureHeight != uiHeight)) {
++                                        RenderClearValue uiClear = RenderClearValue::Color(RenderColor(0.0f, 0.0f, 0.0f, 0.0f), RenderFormat::B8G8R8A8_UNORM);
++                                        stereoUITexture = ext.device->createTexture(RenderTextureDesc::ColorTarget(uiWidth, uiHeight, RenderFormat::B8G8R8A8_UNORM, RenderMultisampling(), &uiClear));
++                                        const RenderTexture *uiColorAttachment = stereoUITexture.get();
++                                        stereoUIFramebuffer = ext.device->createFramebuffer(RenderFramebufferDesc(&uiColorAttachment, 1));
++                                        stereoUITextureWidth = uiWidth;
++                                        stereoUITextureHeight = uiHeight;
++                                    }
++
++                                    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(stereoUITexture.get(), RenderTextureLayout::COLOR_WRITE));
++                                    commandList->setFramebuffer(stereoUIFramebuffer.get());
++                                    commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
++                                    leiaDrawHook(commandList, stereoUIFramebuffer.get());
++
++                                    // Re-bind the SbS intermediate as the render target and
++                                    // alpha-blend the UI texture across both eye halves (left and
++                                    // right slots both sample the same UI texture, so the UI sits
++                                    // at zero parallax — comfortable for menus / overlays).
++                                    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(stereoUITexture.get(), RenderTextureLayout::SHADER_READ));
++                                    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(leiaSRComposeTexture.get(), RenderTextureLayout::COLOR_WRITE));
++                                    commandList->setFramebuffer(leiaSRComposeFramebuffer.get());
++
++                                    StereoRenderer::RenderParams uiOverlayParams = composeParams;
++                                    uiOverlayParams.leftTexture = stereoUITexture.get();
++                                    uiOverlayParams.rightTexture = stereoUITexture.get();
++                                    uiOverlayParams.textureFormat = RenderFormat::B8G8R8A8_UNORM;
++                                    uiOverlayParams.resolutionScale = { 1.0f, 1.0f };
++                                    uiOverlayParams.downsamplingScale = 1;
++                                    uiOverlayParams.textureWidth = uiWidth;
++                                    uiOverlayParams.textureHeight = uiHeight;
++                                    uiOverlayParams.aspectRatioScale = 1.0f;
++                                    uiOverlayParams.isUIOverlay = true;
++                                    stereoRenderer->render(uiOverlayParams);
++                                }
++
++                                // 3. Transition intermediate to SHADER_READ and rebind swap chain so
++                                //    the weaver writes its lenticular output to the real backbuffer.
++                                commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(leiaSRComposeTexture.get(), RenderTextureLayout::SHADER_READ));
++                                commandList->setFramebuffer(swapChainFramebuffer);
++
++                                // 3.5. CRITICAL — reset the rasterizer viewport/scissor on the
++                                //      D3D12 command list to swap-chain dims. The weaver's
++                                //      setViewport()/setScissorRect() are NOT enough on their
++                                //      own: the weaver records draw commands into our command
++                                //      list, and the rasterizer uses whatever viewport the
++                                //      command list currently has set. The SbS compose above
++                                //      left the viewport at sbsW × sbsH (= 2 * swapW). If we
++                                //      don't reset here the weave renders at 2 * swapW wide
++                                //      and the swap chain shows only the left half. Aurora's
++                                //      working integration sets RSSetViewports + RSSetScissorRects
++                                //      on the command list before invoking weave() for exactly
++                                //      this reason.
++                                commandList->setViewports(RenderViewport(0.0f, 0.0f, float(ext.swapChain->getWidth()), float(ext.swapChain->getHeight())));
++                                commandList->setScissors(RenderRect(0, 0, int32_t(ext.swapChain->getWidth()), int32_t(ext.swapChain->getHeight())));
++
++                                // 4. Hand off to the LeiaSR weaver. It owns the pipeline state for
++                                //    the weave; we only need to provide raw D3D12 handles + viewport.
++                                //    Use the swap chain's actual native DXGI format for the output
++                                //    rather than hardcoding — hardcoding the wrong format produced
++                                //    bright/garbage colors during early bring-up.
++                                auto *d3dCommandList = static_cast<plume::D3D12CommandList *>(commandList);
++                                auto *d3dInputTexture = static_cast<plume::D3D12Texture *>(leiaSRComposeTexture.get());
++                                auto *d3dSwapChain = static_cast<plume::D3D12SwapChain *>(ext.swapChain);
++                                if (d3dCommandList && d3dInputTexture && d3dSwapChain) {
++                                    D3D12_VIEWPORT weaveViewport = {};
++                                    weaveViewport.Width = static_cast<float>(ext.swapChain->getWidth());
++                                    weaveViewport.Height = static_cast<float>(ext.swapChain->getHeight());
++                                    weaveViewport.MinDepth = 0.0f;
++                                    weaveViewport.MaxDepth = 1.0f;
++                                    D3D12_RECT weaveScissor = {};
++                                    weaveScissor.right = static_cast<LONG>(ext.swapChain->getWidth());
++                                    weaveScissor.bottom = static_cast<LONG>(ext.swapChain->getHeight());
++                                    // setInputViewTexture wants the FULL TEXTURE WIDTH (the
++                                    // combined SbS width, 2 * perEyeW) per Aurora's shipping
++                                    // pattern — NOT the per-eye width. Output viewport stays
++                                    // at swap-chain (per-eye) dims so the weave lands inside
++                                    // the swap chain rather than rendering at 2*swapW with
++                                    // only the left half visible.
++                                    leiaSRWeaver.weave(d3dInputTexture->d3d,
++                                        d3dSwapChain->nativeFormat,
++                                        d3dCommandList->d3d, weaveViewport, weaveScissor);
++                                    composedThroughWeaver = true;
++                                }
++                            }
++                        }
++#                   endif // LEIASR_SUPPORTED
++
++                        if (!composedThroughWeaver) {
++                            stereoRenderer->render(stereoParams);
++                        }
++                    }
++                    else {
++                        viRenderer->render(renderParams);
++                    }
+                 }
+ 
+                 RenderHookDraw *drawHook = GetRenderHookDraw();
+                 if (drawHook != nullptr) {
+-                    drawHook(commandList, swapChainFramebuffer);
++                    const auto stereoModeHook = ext.sharedResources->userConfig.stereoMode;
++#               ifdef LEIASR_SUPPORTED
++                    // When the LeiaSR weaver handled the game compose, the UI
++                    // was already alpha-blended into the SbS intermediate and
++                    // weaved together. Drawing it again here would render
++                    // SbS-layout UI on top of the weaved image.
++                    const bool skipUIOverlay = composedThroughWeaver;
++#               else
++                    constexpr bool skipUIOverlay = false;
++#               endif
++                    if (skipUIOverlay) {
++                        // UI already composed via the weaver above.
++                    }
++                    else if (stereoModeHook != UserConfiguration::StereoMode::Off) {
++                        // Render the Configuration GUI into an off-screen texture
++                        // then alpha-blend it over the already-composed stereo
++                        // image, mirrored per eye. The off-screen target is sized
++                        // to the swap chain so the UI renders at its native scale.
++                        const uint32_t uiWidth = ext.swapChain->getWidth();
++                        const uint32_t uiHeight = ext.swapChain->getHeight();
++                        if ((stereoUITexture == nullptr) || (stereoUITextureWidth != uiWidth) || (stereoUITextureHeight != uiHeight)) {
++                            RenderClearValue uiClear = RenderClearValue::Color(RenderColor(0.0f, 0.0f, 0.0f, 0.0f), RenderFormat::B8G8R8A8_UNORM);
++                            stereoUITexture = ext.device->createTexture(RenderTextureDesc::ColorTarget(uiWidth, uiHeight, RenderFormat::B8G8R8A8_UNORM, RenderMultisampling(), &uiClear));
++                            const RenderTexture *uiColorAttachment = stereoUITexture.get();
++                            stereoUIFramebuffer = ext.device->createFramebuffer(RenderFramebufferDesc(&uiColorAttachment, 1));
++                            stereoUITextureWidth = uiWidth;
++                            stereoUITextureHeight = uiHeight;
++                        }
++
++                        // Transition the UI texture to be writable, set it as the
++                        // current framebuffer, and clear to transparent so the
++                        // overlay doesn't leak content from prior frames. Pass
++                        // an explicit alpha=0 RenderColor because the parameterless
++                        // clearColor() defaults to opaque black (alpha=1).
++                        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(stereoUITexture.get(), RenderTextureLayout::COLOR_WRITE));
++                        commandList->setFramebuffer(stereoUIFramebuffer.get());
++                        commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
++
++                        drawHook(commandList, stereoUIFramebuffer.get());
++
++                        // Switch back to the swap chain, transition the UI
++                        // texture to SHADER_READ, and run the alpha-blended
++                        // overlay pass through the StereoCompose pipeline.
++                        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(stereoUITexture.get(), RenderTextureLayout::SHADER_READ));
++                        commandList->setFramebuffer(swapChainFramebuffer);
++
++                        StereoRenderer::RenderParams overlayParams;
++                        overlayParams.device = ext.device;
++                        overlayParams.commandList = commandList;
++                        overlayParams.leftTexture = stereoUITexture.get();
++                        overlayParams.rightTexture = stereoUITexture.get();
++                        overlayParams.swapChain = ext.swapChain;
++                        overlayParams.shaderLibrary = ext.shaderLibrary;
++                        overlayParams.textureFormat = RenderFormat::B8G8R8A8_UNORM;
++                        overlayParams.resolutionScale = { 1.0f, 1.0f };
++                        overlayParams.downsamplingScale = 1;
++                        overlayParams.textureWidth = uiWidth;
++                        overlayParams.textureHeight = uiHeight;
++                        overlayParams.stereoMode = stereoModeHook;
++                        overlayParams.vi = &present.screenVI;
++                        overlayParams.removeBlackBorders = removeBlackBorders;
++                        overlayParams.isUIOverlay = true;
++                        // Same remap as the world pass — see the note in
++                        // StereoRenderer on why both layers get it.
++                        overlayParams.ghostContrast = float(ext.sharedResources->userConfig.stereoGhostContrast) / 100.0f;
++                        overlayParams.ghostBlackFloor = float(ext.sharedResources->userConfig.stereoGhostBlackFloor) / 100.0f;
++                        stereoRenderer->render(overlayParams);
++                    }
++                    else {
++                        drawHook(commandList, swapChainFramebuffer);
++                    }
+                 }
+ 
+                 {
+diff --git a/src/hle/rt64_present_queue.h b/src/hle/rt64_present_queue.h
+index e08b02c..c6f95a7 100644
+--- a/src/hle/rt64_present_queue.h
++++ b/src/hle/rt64_present_queue.h
+@@ -6,6 +6,8 @@
+ 
+ #include "common/rt64_profiling_timer.h"
+ #include "gui/rt64_inspector.h"
++#include "render/rt64_leiasr_weaver.h"
++#include "render/rt64_stereo_renderer.h"
+ #include "render/rt64_vi_renderer.h"
+ 
+ #include "rt64_application_window.h"
+@@ -52,7 +54,30 @@ namespace RT64 {
+         std::unique_ptr<RenderCommandSemaphore> acquiredSemaphore;
+         std::vector<std::unique_ptr<RenderCommandSemaphore>> drawSemaphores;
+         std::unique_ptr<VIRenderer> viRenderer;
++        std::unique_ptr<StereoRenderer> stereoRenderer;
+         std::unique_ptr<Inspector> inspector;
++        // Off-screen render target for the Configuration GUI (recompui drawHook)
++        // when stereo is active. Re-allocated when swap chain size changes.
++        // Cleared to transparent before each frame's drawHook call, then sampled
++        // by the alpha-overlay stereo pipeline so the UI appears mirrored across
++        // each eye half of the SbS/TaB/Interlaced output.
++        std::unique_ptr<RenderTexture> stereoUITexture;
++        std::unique_ptr<RenderFramebuffer> stereoUIFramebuffer;
++        uint32_t stereoUITextureWidth = 0;
++        uint32_t stereoUITextureHeight = 0;
++        // LeiaSR intermediate: a desktop-resolution SbS-packed texture that
++        // the stereo compose pass writes to, and that the lenticular weaver
++        // reads from. Re-allocated when desktop resolution changes. Only
++        // touched when stereoMode == LeiaSR and the LeiaSR SDK was found at
++        // build time and successfully initialized at runtime.
++#   ifdef LEIASR_SUPPORTED
++        std::unique_ptr<RenderTexture> leiaSRComposeTexture;
++        std::unique_ptr<RenderFramebuffer> leiaSRComposeFramebuffer;
++        uint32_t leiaSRComposeWidth = 0;
++        uint32_t leiaSRComposeHeight = 0;
++        LeiaSRWeaver leiaSRWeaver;
++        bool leiaSRInitAttempted = false; // Stop retrying initialize() after the SDK refuses once.
++#   endif
+         ProfilingTimer presentProfiler = ProfilingTimer(120);
+         Timestamp presentTimestamp;
+         VIHistory viHistory;
+diff --git a/src/hle/rt64_shared_queue_resources.h b/src/hle/rt64_shared_queue_resources.h
+index 8858dac..5a4ca9e 100644
+--- a/src/hle/rt64_shared_queue_resources.h
++++ b/src/hle/rt64_shared_queue_resources.h
+@@ -52,6 +52,15 @@ namespace RT64 {
+         std::vector<uint32_t> colorImageAddressVector;
+         std::unordered_set<uint32_t> colorImageAddressSet;
+         std::vector<std::unique_ptr<RenderTarget>> interpolatedColorTargets;
++        // Right-eye color target for two-pass stereoscopic rendering. Allocated
++        // lazily on the first stereo frame and reused across frames. Paired with
++        // the natural color target for the non-interpolated path (or for the
++        // first frame in the non-MSAA interpolated path, which also uses the
++        // natural target on the left).
++        std::unique_ptr<RenderTarget> stereoRightColorTarget;
++        // Parallel to interpolatedColorTargets — one right-eye target per
++        // interpolated left-eye frame so both eyes update at the same rate.
++        std::vector<std::unique_ptr<RenderTarget>> stereoRightInterpolatedTargets;
+         InterpolatedFrameCounters interpolatedFrames[2];
+         uint32_t interpolatedFramesIndex = 0;
+         std::mutex interpolatedMutex;
+@@ -95,6 +104,11 @@ namespace RT64 {
+             interpolatedFrames[1].skipped = true;
+             renderTargetManager.destroyAll();
+             renderTargetManager.setMultisampling(multisampling);
++            // Clear the stereo right-eye targets. They hold GPU resources from
++            // before the multisampling change; the workload thread re-allocates
++            // them on the next stereo frame.
++            stereoRightColorTarget.reset();
++            stereoRightInterpolatedTargets.clear();
+         }
+ 
+ #   if RT_ENABLED
+diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
+index 5a331aa..bc8fbfe 100644
+--- a/src/hle/rt64_workload_queue.cpp
++++ b/src/hle/rt64_workload_queue.cpp
+@@ -7,10 +7,38 @@
+ #include "common/rt64_thread.h"
+ 
+ #include "rt64_present_queue.h"
++#include "render/rt64_projection_processor.h"
++#include "render/rt64_stereo_depth_sampler.h"
++#include "render/rt64_stereo_renderer.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstring>
+ 
+ #define ENABLE_HIGH_RESOLUTION_RENDERER 1
+ 
+ namespace RT64 {
++    // The depth-driven convergence loop's latest answer, in game units (0: none),
++    // stored on the render thread after the left eye's world pass and read by
++    // the next frame's projection setup. Raw bits so it can be an atomic.
++    static std::atomic<uint32_t> stereoAutoConvergenceBits{0};
++
++    static void stereoStoreAutoConvergence(float convergence) {
++        uint32_t bits = 0;
++        if (convergence > 0.0f) {
++            std::memcpy(&bits, &convergence, sizeof(bits));
++        }
++        stereoAutoConvergenceBits.store(bits, std::memory_order_relaxed);
++    }
++
++    static float stereoLoadAutoConvergence() {
++        const uint32_t bits = stereoAutoConvergenceBits.load(std::memory_order_relaxed);
++        float convergence = 0.0f;
++        std::memcpy(&convergence, &bits, sizeof(convergence));
++        return convergence;
++    }
++
+     // WorkloadQueue
+ 
+     WorkloadQueue::WorkloadQueue() {
+@@ -139,6 +167,18 @@ namespace RT64 {
+             if ((ext.sharedResources->swapChainWidth > 0) && (ext.sharedResources->swapChainHeight > 0)) {
+                 const float derivedRatioTarget = float(ext.sharedResources->swapChainWidth) / float(ext.sharedResources->swapChainHeight);
+                 workloadConfig.aspectRatioTarget = std::max(derivedRatioTarget, workloadConfig.aspectRatioSource);
++
++                // In stereo each eye is SHOWN at 16:9 however wide the display
++                // is (the compose crops a wider eye to its centred 16:9 slice:
++                // see stereoEyeVisibleSpanX), so rendering an eye wider than
++                // that is work thrown away. Capping gives the same image for
++                // less, and keeps the depth sampler's grid on what is shown.
++                // Manual keeps an explicit aspect the user picked.
++                if (ext.sharedResources->userConfig.stereoMode != UserConfiguration::StereoMode::Off) {
++                    constexpr float kMaxStereoEyeAspect = 16.0f / 9.0f;
++                    workloadConfig.aspectRatioTarget = std::max(workloadConfig.aspectRatioSource,
++                        std::min(workloadConfig.aspectRatioTarget, kMaxStereoEyeAspect));
++                }
+             }
+             else {
+                 workloadConfig.aspectRatioTarget = workloadConfig.aspectRatioSource;
+@@ -292,7 +332,8 @@ namespace RT64 {
+     void WorkloadQueue::threadRenderFrame(GameFrame &curFrame, const GameFrame &prevFrame, const WorkloadConfiguration &workloadConfig,
+         const DebuggerRenderer &debuggerRenderer, const DebuggerCamera &debuggerCamera, float curFrameWeight, float prevFrameWeight,
+         float deltaTimeMs, RenderTargetKey overrideTargetKey, int32_t overrideTargetFbPairIndex, RenderTarget *overrideTarget,
+-        uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts)
++        uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts,
++        StereoEye stereoEye)
+     {
+ #   if ENABLE_HIGH_RESOLUTION_RENDERER
+         std::scoped_lock<std::mutex> managerLock(ext.sharedResources->workloadMutex);
+@@ -303,7 +344,9 @@ namespace RT64 {
+         rendererCPUProfiler.start();
+ 
+         const bool aspectRatioAdjustment = (abs(workloadConfig.aspectRatioScale - 1.0f) > 1e-6f);
+-        const bool processProjections = aspectRatioAdjustment || prevFrame.matched|| curFrame.isDebuggerCameraEnabled(*this);
++        const auto stereoMode = ext.sharedResources->userConfig.stereoMode;
++        const bool stereoActive = (stereoMode != UserConfiguration::StereoMode::Off);
++        const bool processProjections = aspectRatioAdjustment || prevFrame.matched || curFrame.isDebuggerCameraEnabled(*this) || stereoActive;
+         bool uploadProjections = false;
+         if (processProjections) {
+             ProjectionProcessor::ProcessParams projParams;
+@@ -314,6 +357,21 @@ namespace RT64 {
+             projParams.curFrameWeight = curFrameWeight;
+             projParams.prevFrameWeight = prevFrameWeight;
+             projParams.aspectRatioScale = workloadConfig.aspectRatioScale;
++            projParams.stereoMode = stereoMode;
++            projParams.stereoSeparation = ext.sharedResources->userConfig.stereoSeparation;
++            projParams.stereoConvergence = ext.sharedResources->userConfig.stereoConvergence;
++
++            // Depth-driven auto-convergence pulls convergence in when it has
++            // something to say. It never pushes it out: the slider stays the
++            // ceiling (stereoEffectiveConvergence takes the nearer of the two).
++            if (ext.sharedResources->userConfig.stereoAutoConvergence != 0) {
++                projParams.stereoConvergenceAuto = stereoLoadAutoConvergence();
++            }
++            projParams.stereoHudDepth = ext.sharedResources->userConfig.stereoHudDepth;
++            // Caller selects which eye this pass renders. The two-pass driver in
++            // renderThreadLoop runs this function twice with Left then Right when
++            // stereoMode != Off and snapshots each pass's output target.
++            projParams.stereoEye = stereoActive ? stereoEye : StereoEye::None;
+             projectionProcessor.process(projParams);
+             projectionProcessor.upload(projParams);
+             uploadProjections = true;
+@@ -639,6 +697,32 @@ namespace RT64 {
+                     drawParams.postBlendNoise = workloadConfig.postBlendNoise;
+                     drawParams.postBlendNoiseNegative = workloadConfig.postBlendNoiseNegative;
+                     drawParams.maxGameCall = std::min(gameCallCountMax - gameCallCursor, fbPair.gameCallCount);
++                    // Compute the per-eye NDC.x offset for texture rectangles
++                    // so HUD text / dialog text / score icons / item prints
++                    // shift consistently with the rest of the HUD when stereo
++                    // is on. Sign and magnitude match applyStereoHudShift's
++                    // orthographic path so screen-rect UI lands at the same
++                    // visible depth as ortho-projected UI.
++                    drawParams.stereoRectOffsetX = 0.0f;
++                    if ((stereoMode != UserConfiguration::StereoMode::Off) &&
++                        (stereoEye != StereoEye::None)) {
++                        const auto hudDepth = ext.sharedResources->userConfig.stereoHudDepth;
++                        if (hudDepth != 50) {
++                            const float centered = (static_cast<float>(hudDepth) - 50.0f) / 50.0f;
++                            constexpr float maxHudOffset = 0.04f;
++                            const float hudOffset = -centered * maxHudOffset;
++                            constexpr float perspectiveToOrthoScale = 2.75f;
++                            const float eyeSign = (stereoEye == StereoEye::Left) ? +1.0f : -1.0f;
++                            // Negation mirrors applyStereoHudShift's orthographic
++                            // branch so rectangles shift in the same direction
++                            // as everything else. Like that function, the offset
++                            // scales with separation (anchored at the top of the
++                            // slider) so rect and ortho UI stay at one depth.
++                            const float separationScale = stereoSeparationFraction(ext.sharedResources->userConfig.stereoSeparation) /
++                                stereoSeparationFraction(50);
++                            drawParams.stereoRectOffsetX = -eyeSign * hudOffset * perspectiveToOrthoScale * separationScale;
++                        }
++                    }
+                     framebufferRenderer->addFramebuffer(drawParams);
+                 }
+                 
+@@ -706,6 +790,11 @@ namespace RT64 {
+             
+             // Record all framebuffer pairs.
+             uint32_t framebufferIndex = 0;
++            // The depth sampler takes at most one framebuffer pair per pass:
++            // only the world pair carries usable depth, and every extra submit
++            // advances the readback ring so the fetch stops lining up with the
++            // copy.
++            bool stereoDepthSampledThisPass = false;
+             for (uint32_t f = 0; f < fbPairCount; f++) {
+                 const FramebufferPair &fbPair = workload.fbPairs[f];
+                 bool validTargets = getTargetsFromPair(f);
+@@ -805,6 +894,89 @@ namespace RT64 {
+                         ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(chosenTarget->texture.get(), RenderTextureLayout::SHADER_READ));
+                     }
+ 
++                    // Depth sampling for the depth-driven auto-convergence loop
++                    // (dynamic3d 4.1). Render-thread only, so no locking.
++                    //
++                    // This loop runs once per framebuffer pair and a frame has
++                    // several. Only the world pass carries usable depth; the
++                    // smaller auxiliary passes are empty there, so sampling
++                    // every pair would produce a stream that is invalid most of
++                    // the time. Require the depth target to be comparable in
++                    // size to the colour target, and let the sampler take only
++                    // the first such pass per frame - reading back only when it
++                    // actually sampled.
++                    {
++                        // Auxiliary passes are much smaller than the world pass;
++                        // half the colour target's dimensions separates them
++                        // without needing an exact match.
++                        //
++                        // Only the left eye is sampled. In stereo the world is
++                        // rendered twice and both passes produce a full-size
++                        // depth target, so taking both would interleave two
++                        // series that differ by the eye disparity - enough to
++                        // make anything driven from this jitter every frame.
++                        //
++                        // Nothing is sampled unless stereo is on AND the loop is
++                        // enabled, so mono play and manual convergence never
++                        // pay for the copy - or touch the readback path at all.
++                        // Turning the loop off snaps it back immediately, so
++                        // re-enabling starts fresh rather than from a stale EMA.
++                        static StereoDepthSampler stereoDepthSampler;
++                        static StereoAutoConvergence stereoAutoConvergence;
++                        const auto &samplerCfg = ext.sharedResources->userConfig;
++                        const bool samplerWanted = (samplerCfg.stereoMode != UserConfiguration::StereoMode::Off) &&
++                            (samplerCfg.stereoAutoConvergence != 0);
++                        if (!samplerWanted) {
++                            stereoAutoConvergence.reset();
++                            stereoStoreAutoConvergence(0.0f);
++                        }
++                        // A COLOUR target is required (from DK64-3D): games emit
++                        // depth-only pairs alongside the world pass, and a null
++                        // colour target used to short-circuit the size test and
++                        // let them through. Their patches are empty, and every
++                        // extra submit also advances the readback ring out of
++                        // step with the copy, hence the once-per-pass guard too.
++                        const bool sampledEye = (stereoEye != StereoEye::Right);
++                        const bool mainPass = samplerWanted && sampledEye && !stereoDepthSampledThisPass &&
++                            (depthTarget != nullptr) && (colorTarget != nullptr) &&
++                            (depthTarget->width * 2 >= colorTarget->width) &&
++                            (depthTarget->height * 2 >= colorTarget->height);
++                        if (mainPass) {
++                            // Hold the sampler to what the compose will actually
++                            // show: a wider-than-16:9 eye is cropped to its
++                            // centred 16:9 slice on the way to the screen.
++                            float visibleOriginX = 0.0f;
++                            float visibleWidth = float(depthTarget->width);
++                            stereoEyeVisibleSpanX(float(depthTarget->width), float(depthTarget->height),
++                                visibleOriginX, visibleWidth);
++                            const bool submitted = stereoDepthSampler.submit(ext.workloadGraphicsWorker, depthTarget,
++                                uint32_t(visibleOriginX), uint32_t(visibleWidth));
++                            stereoDepthSampledThisPass = stereoDepthSampledThisPass || submitted;
++                            if (submitted) {
++                                const StereoDepthSampler::Sample sample = stereoDepthSampler.fetch();
++
++                                // Invert the sampled depth with the projection
++                                // the frame was actually rendered with, rather
++                                // than assuming a nominal near/far.
++                                float projM22 = 0.0f;
++                                float projM32 = 0.0f;
++                                float vpScaleZ = 0.0f;
++                                float vpTranslateZ = 0.0f;
++                                const auto &cfg = ext.sharedResources->userConfig;
++                                if (sample.valid && stereoGetWorldDepthTerms(projM22, projM32, vpScaleZ, vpTranslateZ)) {
++                                    const float nearestZ = stereoDeviceDepthToViewZ(sample.nearestDeviceDepth,
++                                        projM22, projM32, vpScaleZ, vpTranslateZ);
++                                    // Ceiling is the user's UNSCALED slider, so
++                                    // it stays put while the loop works.
++                                    const float applied = stereoAutoConvergence.update(nearestZ,
++                                        stereoConvergenceWorldUnits(cfg.stereoConvergenceManual),
++                                        cfg.stereoSeparation, cfg.stereoComfortTarget);
++                                    stereoStoreAutoConvergence(applied);
++                                }
++                            }
++                        }
++                    }
++
+                     // Do the resolve if using MSAA while target override is active and we're on the correct framebuffer pair index.
+                     if (usingMSAA && (overrideTarget != nullptr) && ((uint32_t)overrideTargetFbPairIndex == f)) {
+                         overrideTarget->resize(ext.workloadGraphicsWorker, colorTarget->width, colorTarget->height);
+@@ -1118,7 +1290,48 @@ namespace RT64 {
+ 
+                     int64_t renderTimeMicro = workloadTimer.elapsedMicroseconds();
+                     threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
+-                        interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed);
++                        interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed,
++                        StereoEye::Left);
++
++                    // Stereoscopic 3D second pass: re-render this interpolated frame with
++                    // the right-eye projection. Paired one-to-one with the left-eye target
++                    // so both eyes update at the same rate. Gated on !usingMSAA because
++                    // RT64's override-target redirection is itself gated that way.
++                    const auto stereoModeWl = ext.sharedResources->userConfig.stereoMode;
++                    const bool stereoActiveWl = (stereoModeWl != UserConfiguration::StereoMode::Off);
++                    if (stereoActiveWl && !usingMSAA && !workload.paused && !interpolationTargetKey.isEmpty()) {
++                        RenderTarget *rightOverride = nullptr;
++                        uint32_t rightModifier = 0;
++                        if (overrideTarget != nullptr) {
++                            // Left eye used interpolatedTargets[targetIndex - 1]; we
++                            // pair it with stereoRightInterpolatedTargets at the same
++                            // slot so the present queue can match them index-for-index.
++                            const uint32_t slot = targetIndex - 1;
++                            auto &slots = ext.sharedResources->stereoRightInterpolatedTargets;
++                            if (slots.size() <= slot) {
++                                slots.resize(slot + 1);
++                            }
++                            if (slots[slot] == nullptr) {
++                                slots[slot] = std::make_unique<RenderTarget>(interpolationTargetKey.address, Framebuffer::Type::Color, RenderMultisampling(), usesHDR);
++                            }
++                            rightOverride = slots[slot].get();
++                            rightModifier = 0x8000u + (slot + 1u);
++                        }
++                        else {
++                            // Left eye used the natural target (the first frame in the
++                            // non-MSAA interpolated path, or any frame when interpolation
++                            // is off). Right eye goes into the single stereoRightColorTarget.
++                            auto &single = ext.sharedResources->stereoRightColorTarget;
++                            if (single == nullptr) {
++                                single = std::make_unique<RenderTarget>(interpolationTargetKey.address, Framebuffer::Type::Color, RenderMultisampling(), usesHDR);
++                            }
++                            rightOverride = single.get();
++                            rightModifier = 0x8000u;
++                        }
++                        threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
++                            interpolationTargetKey, interpolationTargetFbPairIndex, rightOverride, rightModifier, velocityUploaderUsed, false /* extras already uploaded by left pass */, tileInterpolationUsed, lookAtInterpolationUsed,
++                            StereoEye::Right);
++                    }
+ 
+                     // Add total time the frame took to render.
+                     renderTimeTotalMicro += workloadTimer.elapsedMicroseconds() - renderTimeMicro;
+@@ -1152,6 +1365,9 @@ namespace RT64 {
+                     framesRendered++;
+                 }
+ 
++                // (Right-eye stereo pass is now run inside the displayFrames loop above,
++                // paired one-to-one with each left-eye render so both eyes match rate.)
++
+                 // Set the skipped parameter on the frame counter if the workload wasn't skipped but some of its frames were.
+                 if (skippedFrames && !skipWorkloadNow) {
+                     {
+diff --git a/src/hle/rt64_workload_queue.h b/src/hle/rt64_workload_queue.h
+index bde2f03..8dff652 100644
+--- a/src/hle/rt64_workload_queue.h
++++ b/src/hle/rt64_workload_queue.h
+@@ -116,7 +116,8 @@ namespace RT64 {
+         void threadRenderFrame(GameFrame &curFrame, const GameFrame &prevFrame, const WorkloadConfiguration &workloadConfig,
+             const DebuggerRenderer &debuggerRenderer, const DebuggerCamera &debuggerCamera, float curFrameWeight, float prevFrameWeight,
+             float deltaTimeMs, RenderTargetKey overrideTargetKey, int32_t overrideTargetFbPairIndex, RenderTarget *overrideTarget,
+-            uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts);
++            uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts,
++            StereoEye stereoEye = StereoEye::Left);
+ 
+         void threadAdvanceBarrier();
+         void threadAdvanceWorkloadId(uint64_t newWorkloadId);
+diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
+index 69a82ac..3e65122 100644
+--- a/src/render/rt64_descriptor_sets.h
++++ b/src/render/rt64_descriptor_sets.h
+@@ -674,4 +674,22 @@ namespace RT64 {
+             }
+         }
+     };
++
++    struct StereoComposeDescriptorSet : RenderDescriptorSetBase {
++        uint32_t gLeftEye;
++        uint32_t gRightEye;
++        uint32_t gSampler;
++
++        StereoComposeDescriptorSet(const RenderSampler *sampler, RenderDevice *device = nullptr) {
++            builder.begin();
++            gLeftEye = builder.addTexture(1);
++            gRightEye = builder.addTexture(2);
++            gSampler = builder.addImmutableSampler(3, &sampler);
++            builder.end();
++
++            if (device != nullptr) {
++                create(device);
++            }
++        }
++    };
+ };
+diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
+index ff85358..a9c829d 100644
+--- a/src/render/rt64_framebuffer_renderer.cpp
++++ b/src/render/rt64_framebuffer_renderer.cpp
+@@ -1761,6 +1761,15 @@ namespace RT64 {
+                             triangles.screenScale = { viewportRect.width / framebuffer.viewport.width, viewportRect.height / framebuffer.viewport.height };
+                             triangles.screenOffset.x = halfPixelOffset.x + ((viewportRect.x + viewportRect.width / 2.0f) - halfViewportSize.x) / halfViewportSize.x;
+                             triangles.screenOffset.y = halfPixelOffset.y + (halfViewportSize.y - (viewportRect.y + viewportRect.height / 2.0f)) / halfViewportSize.y;
++                            // Apply the per-eye stereo offset for texture
++                            // rectangles. This makes screen-space text/UI
++                            // shift in lockstep with the rest of the HUD when
++                            // the HUD Depth slider is moved in stereo mode.
++                            // Full-width rects (screen clears, fills and fades)
++                            // stay put, as shifting them would expose one edge.
++                            if (!coversScissorWidth) {
++                                triangles.screenOffset.x += p.stereoRectOffsetX;
++                            }
+ 
+                             if (p.postBlendNoise) {
+                                 // Indicate if post blend dither noise should be applied.
+@@ -1774,6 +1783,13 @@ namespace RT64 {
+                         case Projection::Type::Triangle: {
+                             instanceDrawCall.type = InstanceDrawCall::Type::RawTriangles;
+                             triangles.indexStart = call.meshDesc.rawVertexStart;
++                            // Raw triangles are pre-transformed into screen space
++                            // (no matrix multiply happens in the vertex shader),
++                            // so to shift them per-eye we add the stereo offset
++                            // to screenOffset.x, the same way the Rectangle path
++                            // does. This catches sprites drawn via drawTris,
++                            // including BK's zoombox bubble sprite.
++                            triangles.screenOffset.x += p.stereoRectOffsetX;
+                             break;
+                         }
+                         case Projection::Type::None:
+diff --git a/src/render/rt64_framebuffer_renderer.h b/src/render/rt64_framebuffer_renderer.h
+index 3add9c3..c10ddcc 100644
+--- a/src/render/rt64_framebuffer_renderer.h
++++ b/src/render/rt64_framebuffer_renderer.h
+@@ -147,6 +147,12 @@ namespace RT64 {
+             bool postBlendNoise;
+             bool postBlendNoiseNegative;
+             uint32_t maxGameCall;
++            // Per-eye NDC.x offset for screen-space texture rectangles. Set by
++            // the workload's stereo pass so that texture rectangles (HUD text,
++            // dialog text, item prints, etc.) shift in lockstep with the rest
++            // of the HUD as the user moves the HUD Depth slider. Zero when
++            // stereo is off.
++            float stereoRectOffsetX = 0.0f;
+         };
+ 
+         FramebufferRenderer(RenderWorker *worker, bool rtSupport, UserConfiguration::GraphicsAPI graphicsAPI, const ShaderLibrary *shaderLibrary);
+diff --git a/src/render/rt64_leiasr_weaver.cpp b/src/render/rt64_leiasr_weaver.cpp
+new file mode 100644
+index 0000000..60dbf5f
+--- /dev/null
++++ b/src/render/rt64_leiasr_weaver.cpp
+@@ -0,0 +1,120 @@
++//
++// RT64
++//
++
++#include "rt64_leiasr_weaver.h"
++
++#ifdef LEIASR_SUPPORTED
++
++#include <cstdio>
++#include <exception>
++#include <windows.h>
++
++#include "SR.hpp"
++
++namespace RT64 {
++    struct LeiaSRWeaver::State {
++        // SR-lib owns the SRContext and the IDX12Weaver1 behind this handle,
++        // including the create()/deleteSRContext() pairing and destroying the
++        // weaver before the context. Released with Delete(), not delete.
++        SimulatedReality::SRInterfaceDX12 *sr = nullptr;
++        DXGI_FORMAT lastOutputFormat = DXGI_FORMAT_UNKNOWN;
++    };
++
++    LeiaSRWeaver::LeiaSRWeaver() : state(std::make_unique<State>()) {}
++
++    LeiaSRWeaver::~LeiaSRWeaver() {
++        shutdown();
++    }
++
++    bool LeiaSRWeaver::initialize(ID3D12Device *device, HWND window) {
++        if (state->sr != nullptr) {
++            return true;
++        }
++        if (device == nullptr || window == nullptr) {
++            return false;
++        }
++
++        // One call replaces what used to be context creation, weaver creation
++        // and context initialization here. SR-lib performs them in the required
++        // order (initialize() strictly after the weaver exists, or eye tracking
++        // silently never engages) and converts the SDK's exceptions — notably
++        // ServerNotAvailableException when the SR service isn't running — into
++        // an HRESULT, so nothing escapes into rt64.
++        //
++        // It also probes the delay-loaded SR DLLs — both the core runtime and
++        // the DirectX weaver DLL — before touching any SDK entry point, so a
++        // machine without SR Platform installed returns a failed HRESULT here
++        // instead of raising SEH out of the delay-load helper. rt64 used to run
++        // that probe itself; SR-lib does it for every backend now.
++        SimulatedReality::SRInterfaceDX12 *sr = nullptr;
++        const HRESULT hr = SimulatedReality::CreateSRInterfaceDX12(device, window, &sr);
++        if (FAILED(hr) || sr == nullptr) {
++            fprintf(stderr, "LeiaSR: CreateSRInterfaceDX12 failed (hr 0x%08lX). Falling back to non-Leia presentation.\n",
++                    static_cast<unsigned long>(hr));
++            return false;
++        }
++
++        state->sr = sr;
++
++        // The compose intermediate is plain UNORM RGBA (linear values in an
++        // UNORM container) and so is the swap chain. Tell the weaver not to do
++        // shader-side sRGB conversions either direction so it doesn't
++        // double-gamma what's already correct.
++        //
++        // This now lands after SRContext::initialize() rather than before it,
++        // since SR-lib does the initialize inside the create call. It is weaver
++        // state, not context state, so the ordering doesn't matter to the SDK.
++        state->sr->SetShaderSRGBConversion(false, false);
++
++        return true;
++    }
++
++    void LeiaSRWeaver::shutdown() {
++        // Delete() destroys the weaver and then the context, in that order.
++        if (state->sr != nullptr) {
++            state->sr->Delete();
++            state->sr = nullptr;
++        }
++        state->lastOutputFormat = DXGI_FORMAT_UNKNOWN;
++    }
++
++    bool LeiaSRWeaver::isAvailable() const {
++        return state->sr != nullptr;
++    }
++
++    void LeiaSRWeaver::weave(ID3D12Resource *inputTexture, DXGI_FORMAT outputFormat,
++                             ID3D12GraphicsCommandList *commandList,
++                             const D3D12_VIEWPORT &viewport, const D3D12_RECT &scissorRect) {
++        if (state->sr == nullptr || inputTexture == nullptr || commandList == nullptr) {
++            return;
++        }
++
++        // Re-bound every frame: the pointer can be the same resource while the
++        // SDK's internal cached view has been invalidated by external state
++        // changes (resize, etc). SR-lib reads the width, height and format off
++        // the resource desc.
++        state->sr->SetInputTexture(inputTexture);
++
++        if (outputFormat != state->lastOutputFormat) {
++            state->sr->SetOutputFormat(outputFormat);
++            state->lastOutputFormat = outputFormat;
++        }
++
++        // The caller is responsible for having already reset the command list's
++        // own rasterizer viewport/scissor to the swap-chain extent — D3D12
++        // rasterizes against RSSetViewports, not against what the weaver is
++        // told here. See the note in SR.hpp.
++        try {
++            state->sr->Weave(commandList, viewport, scissorRect);
++        }
++        catch (const std::exception &e) {
++            fprintf(stderr, "LeiaSR: weave() threw: %s\n", e.what());
++        }
++        catch (...) {
++            fprintf(stderr, "LeiaSR: weave() threw unknown exception\n");
++        }
++    }
++} // namespace RT64
++
++#endif // LEIASR_SUPPORTED
+diff --git a/src/render/rt64_leiasr_weaver.h b/src/render/rt64_leiasr_weaver.h
+new file mode 100644
+index 0000000..ae352da
+--- /dev/null
++++ b/src/render/rt64_leiasr_weaver.h
+@@ -0,0 +1,71 @@
++//
++// RT64
++//
++
++#pragma once
++
++// Only compiled when the LeiaSR SDK was found by CMake. Falls back to a no-op
++// shim so the rest of the renderer can include this header unconditionally.
++#ifdef LEIASR_SUPPORTED
++
++#include <cstdint>
++#include <d3d12.h>
++#include <dxgi.h>
++#include <memory>
++
++namespace RT64 {
++    // Thin wrapper around SR-lib's SimulatedReality::SRInterfaceDX12, which in
++    // turn owns the SDK's SRContext + IDX12Weaver1. Exposes a single weave()
++    // entry point that the present queue calls after composing the per-eye
++    // textures into a single SbS image.
++    //
++    // The SDK-facing details (context lifetime, weaver creation ordering,
++    // destroy-not-delete, the DX12 per-frame setter dance) live in SR-lib now,
++    // so this is only the rt64-shaped adapter around them.
++    //
++    // The SDK's runtime requires the SR Platform service installed on the
++    // user's machine. If it's not present, initialize() returns false and the
++    // caller should fall back to a non-Leia presentation path (the existing
++    // SbS-to-swap-chain blit).
++    struct LeiaSRWeaver {
++        LeiaSRWeaver();
++        ~LeiaSRWeaver();
++
++        // Creates the SR context and DX12 weaver. Safe to call multiple times;
++        // returns the existing state if already initialized. Returns false if
++        // the SR Platform service is missing or the device/window are null.
++        bool initialize(ID3D12Device *device, HWND window);
++
++        // Tears down the weaver and the context. Call before the D3D12 device
++        // goes away (e.g. on resize or shutdown). Safe to call from any state.
++        void shutdown();
++
++        // True if initialize() succeeded and the weaver is ready to weave.
++        bool isAvailable() const;
++
++        // Configures the weaver for a single weave() call:
++        //   - inputTexture: SbS-packed stereo image. Must be in SHADER_READ.
++        //     Its dimensions and format are read from the resource desc, so
++        //     they can't be described as something the allocation isn't.
++        //   - outputFormat: DXGI format of the current render target.
++        //   - commandList: command list to record weave commands into.
++        //   - viewport / scissorRect: where on the bound render target to
++        //     write. Typically full swap-chain extent.
++        //
++        // Records weaving commands into commandList. Caller is responsible for
++        // binding the destination render target, managing barriers around the
++        // call, and having already set the command list's own rasterizer
++        // viewport/scissor to the destination extent.
++        void weave(ID3D12Resource *inputTexture, DXGI_FORMAT outputFormat,
++                   ID3D12GraphicsCommandList *commandList,
++                   const D3D12_VIEWPORT &viewport, const D3D12_RECT &scissorRect);
++
++    private:
++        // Pimpl so this header doesn't pull in SR.hpp (and through it d3d9.h /
++        // d3d11_1.h) transitively. The .cpp owns that include.
++        struct State;
++        std::unique_ptr<State> state;
++    };
++} // namespace RT64
++
++#endif // LEIASR_SUPPORTED
+diff --git a/src/render/rt64_projection_processor.cpp b/src/render/rt64_projection_processor.cpp
+index 41110e5..7fffaa7 100644
+--- a/src/render/rt64_projection_processor.cpp
++++ b/src/render/rt64_projection_processor.cpp
+@@ -4,6 +4,10 @@
+ 
+ #include "rt64_projection_processor.h"
+ 
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++
+ #include "common/rt64_math.h"
+ #include "hle/rt64_workload_queue.h"
+ 
+@@ -58,6 +62,46 @@ namespace RT64 {
+     uint32_t traceProjFrame = 0;
+     static uint32_t traceMatrixDumps = 0;
+ 
++    // The world projection's two depth terms and its viewport's depth scale
++    // and translate, published from the render thread and read by the depth
++    // sampler (rt64_stereo_depth_sampler) a frame later. Stored as raw bits so
++    // they can be atomics without a lock.
++    static std::atomic<uint32_t> worldDepthM22Bits{0};
++    static std::atomic<uint32_t> worldDepthM32Bits{0};
++    static std::atomic<uint32_t> worldDepthVpScaleZBits{0};
++    static std::atomic<uint32_t> worldDepthVpTranslateZBits{0};
++    static std::atomic<bool> worldDepthTermsValid{false};
++
++    static uint32_t floatToBits(float value) {
++        uint32_t bits;
++        std::memcpy(&bits, &value, sizeof(bits));
++        return bits;
++    }
++
++    static float bitsToFloat(uint32_t bits) {
++        float value;
++        std::memcpy(&value, &bits, sizeof(value));
++        return value;
++    }
++
++    void stereoPublishWorldDepthTerms(float m22, float m32, float vpScaleZ, float vpTranslateZ) {
++        worldDepthM22Bits.store(floatToBits(m22), std::memory_order_relaxed);
++        worldDepthM32Bits.store(floatToBits(m32), std::memory_order_relaxed);
++        worldDepthVpScaleZBits.store(floatToBits(vpScaleZ), std::memory_order_relaxed);
++        worldDepthVpTranslateZBits.store(floatToBits(vpTranslateZ), std::memory_order_relaxed);
++        worldDepthTermsValid.store(true, std::memory_order_relaxed);
++    }
++
++    bool stereoGetWorldDepthTerms(float &m22, float &m32, float &vpScaleZ, float &vpTranslateZ) {
++        if (!worldDepthTermsValid.load(std::memory_order_relaxed)) {
++            return false;
++        }
++        m22 = bitsToFloat(worldDepthM22Bits.load(std::memory_order_relaxed));
++        m32 = bitsToFloat(worldDepthM32Bits.load(std::memory_order_relaxed));
++        vpScaleZ = bitsToFloat(worldDepthVpScaleZBits.load(std::memory_order_relaxed));
++        vpTranslateZ = bitsToFloat(worldDepthVpTranslateZBits.load(std::memory_order_relaxed));
++        return true;
++    }
+     inline void adjustProjectionMatrix(interop::float4x4 &matrix, const float aspectRatioScale) {
+         matrix[0][0] *= aspectRatioScale;
+         matrix[1][0] *= aspectRatioScale;
+@@ -98,6 +142,263 @@ namespace RT64 {
+         matrix[3][3] = 0.0f;
+     }
+     
++    // BanjoRecomp3D-specific transform IDs: see patches/transform_ids.h.
++    // The world (gameplay) projection receives full per-eye stereo: projection
++    // off-axis (inter-eye disparity) + view translation (depth-dependent parallax).
++    // The skybox receives only the projection off-axis with no view shift, which
++    // gives it the maximum positive parallax of an object at infinity — exactly
++    // what we want so it sits well behind the world geometry.
++    // HUD/menu/cutscene-overlay projections (HUD, PRESS_START, BK_LOGO, COPYRIGHT,
++    // GAME_OVER, THE_END, TRANSITION, PILLARBOX, PORTRAITs) deliberately stay flat
++    // at the screen plane to remain readable.
++    static constexpr uint32_t BANJO_PROJECTION_GAMEPLAY_TRANSFORM_ID     = 0x00001000;
++    static constexpr uint32_t BANJO_PROJECTION_SKYBOX_TRANSFORM_ID       = 0x00001001;
++    static constexpr uint32_t BANJO_PROJECTION_TRANSITION_TRANSFORM_ID   = 0x00001002;
++    static constexpr uint32_t BANJO_PROJECTION_PRESS_START_TRANSFORM_ID  = 0x00001003;
++    static constexpr uint32_t BANJO_PROJECTION_HUD_TRANSFORM_ID          = 0x00001004;
++    static constexpr uint32_t BANJO_PROJECTION_BK_LOGO_TRANSFORM_ID      = 0x00001005;
++    static constexpr uint32_t BANJO_PROJECTION_COPYRIGHT_TRANSFORM_ID    = 0x00001006;
++    static constexpr uint32_t BANJO_PROJECTION_GAME_OVER_TRANSFORM_ID    = 0x00001007;
++    static constexpr uint32_t BANJO_PROJECTION_THE_END_TRANSFORM_ID      = 0x00001008;
++    static constexpr uint32_t BANJO_PROJECTION_PILLARBOX_TRANSFORM_ID    = 0x00001009;
++    static constexpr uint32_t BANJO_PROJECTION_DIALOG_BUBBLE_TRANSFORM_ID = 0x0000100A;
++    static constexpr uint32_t BANJO_PROJECTION_PORTRAIT_TRANSFORM_ID_START = 0x00001100;
++    static constexpr uint32_t BANJO_PROJECTION_PORTRAIT_TRANSFORM_ID_END   = 0x000011FF;
++
++    static bool isStereoProjectionId(uint32_t matrixId) {
++        return (matrixId == BANJO_PROJECTION_GAMEPLAY_TRANSFORM_ID) ||
++               (matrixId == BANJO_PROJECTION_SKYBOX_TRANSFORM_ID);
++    }
++
++    static bool isStereoViewShiftProjectionId(uint32_t matrixId) {
++        return (matrixId == BANJO_PROJECTION_GAMEPLAY_TRANSFORM_ID);
++    }
++
++    // HUD / dialog / text / cutscene-overlay projections that should receive
++    // the user's configured constant stereo depth (no view shift). The pillarbox
++    // is intentionally excluded because it's a screen-edge mask and looks weird
++    // if it moves out of plane. The transition fade is also excluded for the
++    // same reason.
++    static bool isStereoHudProjectionId(uint32_t matrixId) {
++        if (matrixId == BANJO_PROJECTION_HUD_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_PRESS_START_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_BK_LOGO_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_COPYRIGHT_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_GAME_OVER_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_THE_END_TRANSFORM_ID) return true;
++        if (matrixId == BANJO_PROJECTION_DIALOG_BUBBLE_TRANSFORM_ID) return true;
++        if ((matrixId >= BANJO_PROJECTION_PORTRAIT_TRANSFORM_ID_START) &&
++            (matrixId <= BANJO_PROJECTION_PORTRAIT_TRANSFORM_ID_END)) return true;
++        return false;
++    }
++
++    // The dialog bubble specifically needs a stronger HUD shift than the
++    // default perspective-HUD path provides, so it lands at the same depth as
++    // the text rectangles drawn alongside it. Other perspective-HUD elements
++    // (press-start logo, BK title logo, etc.) keep the original P[0][0]-based
++    // shift so we don't alter behavior the user already signed off on.
++    static bool isStereoBubbleProjectionId(uint32_t matrixId) {
++        return (matrixId == BANJO_PROJECTION_DIALOG_BUBBLE_TRANSFORM_ID);
++    }
++
++    // dynamic3d 1.3 - the clip-space stereo parameterization.
++    //
++    // `separation` IS the stereo knob: the per-eye projection shear is exactly
++    // this value, with no FoV term and no convergence term folded into it.
++    // Because the shear is the NDC x offset at infinity, the number means
++    // something the user can see:
++    //
++    //     total background disparity = separation x screen width
++    //
++    // The 0..50 slider maps linearly onto 0..0.10 of screen width. The default
++    // (50 -> 0.100) lands within 4% of what the previous
++    // (sep / 2 / conv) * m[0][0] form produced at the default sliders on a 16:9
++    // window (0.0966), so the shipped look carries over - and it is now the top
++    // of the range rather than its midpoint, since everything above it was past
++    // what a typical screen can be fused at.
++    //
++    // Calibration reference: the divergence ceiling - where background
++    // disparity reaches an adult IPD, the eyes are forced outward, and no
++    // amount of practice can fuse it - is IPD / screen width. That is about
++    // 0.105 on a 27-inch 16:9 monitor and proportionally lower on anything
++    // bigger (~0.05 on a 55-inch TV). Values past it stay reachable because the
++    // physical screen size is not visible from here.
++    static constexpr float SeparationPerSlider = 0.10f / 50.0f;
++
++    // The separation the HUD constants further down were tuned against, which
++    // is the top of the slider rather than its default - those constants were
++    // matched by eye back when the old form produced 0.0966 here. This is a
++    // calibration anchor, NOT the shipped default (that is 10, a fifth of
++    // this), so do not "fix" it to track the default: doing so would multiply
++    // every HUD offset by five and throw away the tuning.
++    static constexpr float HudReferenceSeparation = 50.0f * SeparationPerSlider;
++
++    static float stereoSeparation(uint32_t separationSlider) {
++        return static_cast<float>(separationSlider) * SeparationPerSlider;
++    }
++
++    float stereoSeparationFraction(uint32_t separationSlider) {
++        return stereoSeparation(separationSlider);
++    }
++
++    // Convergence stays what it always was: the distance at which geometry sits
++    // exactly on the screen plane. It arrives in tenths of a slider unit
++    // (1..500 = 0.1..50), so the game-unit conversion is 2 per tenth: the
++    // 0.1..50 slider spans 2..1000 game units.
++    static float stereoConvergenceWorld(uint32_t convergenceTenths) {
++        return static_cast<float>(convergenceTenths) * 2.0f;
++    }
++
++    float stereoConvergenceWorldUnits(uint32_t convergenceTenths) {
++        return stereoConvergenceWorld(convergenceTenths);
++    }
++
++    // The convergence actually applied, in game units: the slider, or the
++    // depth loop's pull-in when it has one (ProcessParams::stereoConvergenceAuto).
++    // The loop's value is already bounded by the slider, but take the min here
++    // too so the screen plane never goes further than the user asked for.
++    static float stereoEffectiveConvergence(uint32_t convergenceTenths, float convergenceAuto) {
++        const float manual = stereoConvergenceWorld(convergenceTenths);
++        return (convergenceAuto > 0.0f) ? std::min(convergenceAuto, manual) : manual;
++    }
++
++    // BK's horizontal projection scale at the aspect ratio the HUD constants
++    // below were tuned at. The game builds every perspective projection from
++    // one guPerspective call at a fixed 40-degree vertical FoV over the VI's
++    // 4:3 source, and RT64 then narrows m[0][0] by 1/aspectRatioScale for
++    // widescreen, so at 16:9 this is 1 / ((16/9) * tan(20 deg)). Used in place
++    // of the live m[0][0] so HUD depth stops tracking the output aspect ratio.
++    static constexpr float ReferenceProjectionScale = 1.5455f;
++
++    // dynamic3d 1.1 - the shear is the knob.
++    //
++    // This used to be (sep / 2 / conv) * m[0][0], which rode on the live
++    // projection scale: RT64 narrows m[0][0] by 1/aspectRatioScale for
++    // widescreen, so the depth effect quietly scaled with the output aspect
++    // ratio (about a quarter of it lost going from 16:9 to 21:9, and a third
++    // gained going to 4:3). Clip space is invariant to that, and to any in-game
++    // FoV change, by construction.
++    //
++    // The old cap on the shear term is gone with it. It existed because
++    // sep / (2 * conv) genuinely grows without bound as convergence approaches
++    // zero; the shear is now just `separation`, which the slider range already
++    // bounds, so there is nothing left for the cap to protect against
++    // (dynamic3d 2.4).
++    static void applyStereoOffAxis(interop::float4x4 &projMatrix, StereoEye eye, uint32_t separationSlider) {
++        if (eye == StereoEye::None) {
++            return;
++        }
++        const float eyeSign = (eye == StereoEye::Left) ? +1.0f : -1.0f;
++        // Adds an asymmetric horizontal shift to the projection's principal
++        // point. Equivalent to rebuilding the frustum with
++        // [L, R] = [-horFov + offset, horFov + offset].
++        projMatrix[2][0] += eyeSign * stereoSeparation(separationSlider);
++    }
++
++    // Apply a constant per-eye horizontal shift to a HUD/UI projection matrix so
++    // it sits at a user-selected stereo depth instead of flat on the screen.
++    // hudDepthSlider 0..100: 50 = screen plane (no shift), below = push behind
++    // the screen (positive parallax), above = pop out (negative parallax).
++    //
++    // dynamic3d 5.2: a layer parked at a fixed multiple of the convergence
++    // distance has a shift of separation * (1/factor - 1) - proportional to
++    // separation, and independent of convergence. Scaling by separation is what
++    // makes HUD depth track the depth knob, and what makes the HUD go properly
++    // flat when separation is 0 (the old fixed offset split the HUD even with
++    // the 3D effect dialled all the way down). The per-projection-type
++    // constants below are that (1/factor - 1) mapping; they keep their
++    // empirically tuned values, so the relative depths of text, icons and the
++    // dialog bubble are unchanged at the default separation.
++    static void applyStereoHudShift(interop::float4x4 &projMatrix, StereoEye eye, uint32_t hudDepthSlider, uint32_t separationSlider, bool isOrthographic, bool matchOrthoScale = false) {
++        if (eye == StereoEye::None) {
++            return;
++        }
++        const float centered = (static_cast<float>(hudDepthSlider) - 50.0f) / 50.0f; // -1..+1
++        constexpr float maxHudOffset = 0.04f;
++        // Negate so slider > 50 produces pop-out (negative parallax) and
++        // slider < 50 produces push-back (positive parallax).
++        const float separationScale = stereoSeparation(separationSlider) / HudReferenceSeparation;
++        const float hudOffset = -centered * maxHudOffset * separationScale;
++        const float eyeSign = (eye == StereoEye::Left) ? +1.0f : -1.0f;
++
++        // Map onto an NDC x offset, per projection type:
++        //   Perspective: m[2][0] += K becomes a constant NDC shift of K after
++        //     the perspective divide. Scaled by the reference projection term
++        //     rather than the live one so the depth holds across aspect ratios.
++        //   Orthographic: no perspective divide, so m[3][0] += K shifts NDC by
++        //     +K directly, and the sign is flipped below to keep the slider
++        //     pushing both projection types the same way. The 2.75 was matched
++        //     by eye against the perspective path so dialog text and icons sit
++        //     at the same depth at the same slider value.
++        //   Dialog bubble: its transform chain runs through gameplay's view
++        //     matrix, which amplifies the projection-side shift, so it needs
++        //     its own empirical constant rather than the perspective one.
++        float ndcOffset = hudOffset;
++        if (isOrthographic) {
++            ndcOffset *= 2.75f;
++        }
++        else if (matchOrthoScale) {
++            ndcOffset *= 1.3f;
++        }
++        else {
++            ndcOffset *= ReferenceProjectionScale;
++        }
++
++        // dynamic3d 6.1 - pop-out is not divergence, so the two directions do
++        // not get the same limit. Behind the screen plane the constraint is
++        // physical: uncrossed disparity past an IPD forces the eyes outward and
++        // cannot be fused. In front of it the eyes converge inward and there is
++        // nothing to protect against, so reusing the behind-limit would only
++        // clip valid pop-out. Branch on hudOffset, which is eye-independent -
++        // the sign of the applied shift encodes which eye, not which side of
++        // the screen plane the element is on.
++        constexpr float BehindNdcLimit = 0.10f;   // ~5% of eye width
++        constexpr float PopOutNdcLimit = 0.30f;   // ~15% of eye width
++        const float ndcLimit = (hudOffset > 0.0f) ? BehindNdcLimit : PopOutNdcLimit;
++        ndcOffset = std::max(-ndcLimit, std::min(ndcLimit, ndcOffset));
++
++        if (isOrthographic) {
++            projMatrix[3][0] -= eyeSign * ndcOffset;
++        }
++        else {
++            projMatrix[2][0] += eyeSign * ndcOffset;
++        }
++    }
++
++    // Translate the camera laterally along its local right axis (view space +X).
++    // Combined with applyStereoOffAxis, this produces depth-dependent parallax:
++    // objects at the convergence distance have zero parallax, closer objects pop
++    // out, farther objects push back. Without this shift every object would get
++    // the same constant disparity and the whole image would just slide sideways
++    // - the symptom the user reported as "can't get pop-out".
++    //
++    // dynamic3d 1.1: under clip-space separation the eye baseline is derived
++    // per frame rather than stored, and it moves with BOTH the FoV and the
++    // convergence distance - 2 * separation * tan(half horizontal FoV) * conv
++    // for the pair. That is what pins zero parallax at the convergence distance
++    // while background disparity stays fixed at `separation`. Anything that
++    // wants a physical eye offset has to read it from here rather than assuming
++    // the separation slider is one.
++    static void applyStereoViewShift(interop::float4x4 &viewMatrix, StereoEye eye, uint32_t separationSlider, float convergenceWorld, float projectionScale) {
++        if (eye == StereoEye::None) {
++            return;
++        }
++        // projectionScale is the live m[0][0] after the widescreen adjust; its
++        // reciprocal is tan(half horizontal FoV). Guard against a degenerate
++        // projection rather than dividing by ~0.
++        if (projectionScale <= 1e-6f) {
++            return;
++        }
++        const float tanHalfHorFov = 1.0f / projectionScale;
++        const float halfBaseline = stereoSeparation(separationSlider) * tanHalfHorFov * convergenceWorld;
++        const float eyeSign = (eye == StereoEye::Left) ? +1.0f : -1.0f;
++        // For a row-vector view matrix, m[3][0] is the X translation in view
++        // space. Adding to it shifts world points right in view space, which is
++        // equivalent to the camera moving left in world space - what we want for
++        // the Left eye. Right eye gets the opposite sign.
++        viewMatrix[3][0] += eyeSign * halfBaseline;
++    }
++
+     // ProjectionProcessor
+ 
+     ProjectionProcessor::ProjectionProcessor() { }
+@@ -112,6 +413,33 @@ namespace RT64 {
+ 
+     void ProjectionProcessor::process(const ProcessParams &p) {
+         traceProjFrame++; // TEMPORARY diagnostic
++        // The frame's main world projection, whose depth terms the depth
++        // sampler inverts: of the full-width world perspectives, the one with
++        // the most draw calls. Scenes are not processed in draw order, and BK
++        // re-emits its world projection (after the HUD block, Bottles' bonus),
++        // so neither the first nor the last one seen is reliably the world's.
++        primaryWorld = nullptr;
++        uint32_t primaryWorldCalls = 0;
++        for (const GameScene &scene : p.curFrame->perspectiveScenes) {
++            for (const GameIndices::Projection &sceneProj : scene.projections) {
++                const Workload &workload = p.workloadQueue->workloads[sceneProj.workloadIndex];
++                const FramebufferPair &fbPair = workload.fbPairs[sceneProj.fbPairIndex];
++                const Projection &proj = fbPair.projections[sceneProj.projectionIndex];
++                if ((proj.type != Projection::Type::Perspective) || proj.scissorRect.isNull()) {
++                    continue;
++                }
++
++                const uint32_t groupIndex = workload.drawData.viewProjTransformGroups[proj.transformsIndex];
++                const uint32_t matrixId = workload.drawData.transformGroups[groupIndex].matrixId;
++                const bool spansFullWidth = (proj.scissorRect.ulx <= fbPair.scissorRect.ulx) &&
++                    (proj.scissorRect.lrx >= fbPair.scissorRect.lrx);
++                if (spansFullWidth && isStereoViewShiftProjectionId(matrixId) && (proj.gameCallCount > primaryWorldCalls)) {
++                    primaryWorld = &proj;
++                    primaryWorldCalls = proj.gameCallCount;
++                }
++            }
++        }
++
+         for (uint32_t w : p.curFrame->workloads) {
+             Workload &workload = p.workloadQueue->workloads[w];
+             DrawData &drawData = workload.drawData;
+@@ -222,6 +550,58 @@ namespace RT64 {
+                 makeInfiniteFarPlane(projMatrix);
+             }
+ 
++            // Apply stereoscopic off-axis projection offset for world (gameplay)
++            // and skybox projections.
++            if ((p.stereoMode != UserConfiguration::StereoMode::Off) &&
++                (proj.type == Projection::Type::Perspective) &&
++                isStereoProjectionId(curProjGroup.matrixId)) {
++                applyStereoOffAxis(projMatrix, p.stereoEye, p.stereoSeparation);
++
++                // Publish the main world projection's depth terms for the depth
++                // sampler: the sampled depth buffer was rendered with it, so
++                // these invert it. The shear only touches column 0, so [2][2]
++                // and [3][2] are the game's own. The sky (0x1001) has its own
++                // near and far and is never the primary world.
++                if (&proj == primaryWorld) {
++                    // The viewport's depth scale and translate are the second
++                    // layer between ndc.z and the stored depth: see
++                    // stereoDeviceDepthToViewZ for why assuming 0.5 is wrong.
++                    float vpScaleZ = 0.0f;
++                    float vpTranslateZ = 0.0f;
++                    if (proj.usesViewport()) {
++                        const interop::RSPViewport &depthViewport = drawData.rspViewports[proj.transformsIndex];
++                        vpScaleZ = depthViewport.scale[2];
++                        vpTranslateZ = depthViewport.translate[2];
++                    }
++                    stereoPublishWorldDepthTerms(projMatrix[2][2], projMatrix[3][2], vpScaleZ, vpTranslateZ);
++                }
++            }
++
++            // Apply HUD depth shift to HUD/dialog/cutscene-overlay projections so
++            // the user can move them off the screen plane. When the slider is at
++            // 50 (neutral) this is a no-op and the HUD stays flat as before.
++            // Any orthographic projection counts as HUD in BK (the world is the
++            // only thing the game renders in perspective), plus the explicit HUD
++            // perspective IDs (pause menu, GAME OVER, dialog overlay, etc.).
++            // Gameplay and skybox perspective projections are explicitly skipped
++            // so the world stereo isn't disturbed.
++            {
++                // Apply HUD depth to orthographic projections (BK uses ortho only
++                // for UI/2D content) and to perspective projections explicitly
++                // tagged with HUD-like IDs. Untagged perspective projections —
++                // such as FMV/cutscene playback — are left alone so they don't
++                // flicker as the per-eye shifts go in opposite directions.
++                const bool isOrtho = (proj.type == Projection::Type::Orthographic);
++                const bool isHudProjection = (!isStereoProjectionId(curProjGroup.matrixId)) &&
++                    (isOrtho || isStereoHudProjectionId(curProjGroup.matrixId));
++                const bool matchOrthoScale = isStereoBubbleProjectionId(curProjGroup.matrixId);
++                if ((p.stereoMode != UserConfiguration::StereoMode::Off) &&
++                    isHudProjection &&
++                    (p.stereoHudDepth != 50)) {
++                    applyStereoHudShift(projMatrix, p.stereoEye, p.stereoHudDepth, p.stereoSeparation, isOrtho, matchOrthoScale);
++                }
++            }
++
+             interop::float4x4 &prevViewTransform = drawData.prevViewTransforms[proj.transformsIndex];
+             interop::float4x4 &prevProjTransform = drawData.prevProjTransforms[proj.transformsIndex];
+             bool traceInterpolateProjection = false; // TEMPORARY diagnostic
+@@ -230,6 +610,27 @@ namespace RT64 {
+                 const interop::float4x4 curProjTransform = projMatrix;
+                 interop::float4x4 adjustedPrevProj = *prevProjMatrix;
+                 adjustProjectionMatrix(adjustedPrevProj, projRatioScale);
++                // The previous-frame projection must receive the same stereo
++                // off-axis shift as the current one. Otherwise the lerp below
++                // produces a partially-shifted matrix that jitters every frame
++                // because interpolation weights vary across the interpolated
++                // frames the workload emits.
++                if ((p.stereoMode != UserConfiguration::StereoMode::Off) &&
++                    (proj.type == Projection::Type::Perspective) &&
++                    isStereoProjectionId(curProjGroup.matrixId)) {
++                    applyStereoOffAxis(adjustedPrevProj, p.stereoEye, p.stereoSeparation);
++                }
++                {
++                    const bool isOrtho = (proj.type == Projection::Type::Orthographic);
++                    const bool isHudProjection = (!isStereoProjectionId(curProjGroup.matrixId)) &&
++                        (isOrtho || isStereoHudProjectionId(curProjGroup.matrixId));
++                    const bool matchOrthoScale = isStereoBubbleProjectionId(curProjGroup.matrixId);
++                    if ((p.stereoMode != UserConfiguration::StereoMode::Off) &&
++                        isHudProjection &&
++                        (p.stereoHudDepth != 50)) {
++                        applyStereoHudShift(adjustedPrevProj, p.stereoEye, p.stereoHudDepth, p.stereoSeparation, isOrtho, matchOrthoScale);
++                    }
++                }
+                 viewMatrix = rigidBody->lerp(p.curFrameWeight, *prevViewMatrix, curViewTransform, true);
+                 prevViewTransform = rigidBody->lerp(p.prevFrameWeight, *prevViewMatrix, curViewTransform, true);
+ 
+@@ -250,6 +651,25 @@ namespace RT64 {
+                 prevProjTransform = projMatrix;
+             }
+ 
++            // Apply the matching lateral view-space shift for stereo. Done after
++            // the lerp so both interpolation endpoints carry the same shift. Both
++            // the current and previous view matrices must shift the same way so
++            // motion vectors / prev-viewProj stay correct. Note: the skybox does
++            // NOT get the view shift — combined with the projection off-axis, that
++            // produces the maximum positive parallax (i.e., infinity).
++            if ((p.stereoMode != UserConfiguration::StereoMode::Off) &&
++                (proj.type == Projection::Type::Perspective) &&
++                isStereoViewShiftProjectionId(curProjGroup.matrixId)) {
++                // m[0][0] is the post-widescreen-adjust horizontal projection
++                // scale for this same transform index, and the shear above left
++                // it untouched, so it is still the live tan(half FoV) reciprocal
++                // the derived eye baseline needs.
++                const float projectionScale = projMatrix[0][0];
++                const float convergenceWorld = stereoEffectiveConvergence(p.stereoConvergence, p.stereoConvergenceAuto);
++                applyStereoViewShift(viewMatrix, p.stereoEye, p.stereoSeparation, convergenceWorld, projectionScale);
++                applyStereoViewShift(prevViewTransform, p.stereoEye, p.stereoSeparation, convergenceWorld, projectionScale);
++            }
++
+             viewProjMatrix = hlslpp::mul(viewMatrix, projMatrix);
+ 
+             interop::float4x4 &prevViewProjTransform = drawData.prevViewProjTransforms[proj.transformsIndex];
+diff --git a/src/render/rt64_projection_processor.h b/src/render/rt64_projection_processor.h
+index 5bc3a2a..1cdabd8 100644
+--- a/src/render/rt64_projection_processor.h
++++ b/src/render/rt64_projection_processor.h
+@@ -4,11 +4,30 @@
+ 
+ #pragma once
+ 
++#include "common/rt64_user_configuration.h"
+ #include "hle/rt64_game_frame.h"
+ 
+ #include "rt64_buffer_uploader.h"
+ 
+ namespace RT64 {
++    enum class StereoEye {
++        None,
++        Left,
++        Right
++    };
++
++    // The main world projection's depth terms (m[2][2], m[3][2]) and its RSP
++    // viewport's depth scale and translate, published each frame for the depth
++    // sampler, which needs them to turn stored depth into view distance.
++    void stereoPublishWorldDepthTerms(float m22, float m32, float vpScaleZ, float vpTranslateZ);
++    bool stereoGetWorldDepthTerms(float &m22, float &m32, float &vpScaleZ, float &vpTranslateZ);
++
++    // The projection processor's unit conversions, for the depth-driven
++    // convergence loop: the separation slider as a fraction of screen width,
++    // and convergence tenths as game units.
++    float stereoSeparationFraction(uint32_t separationSlider);
++    float stereoConvergenceWorldUnits(uint32_t convergenceTenths);
++
+     struct ProjectionProcessor {
+         std::unique_ptr<BufferUploader> bufferUploader;
+         std::vector<BufferUploader::Upload> uploads;
+@@ -21,8 +40,30 @@ namespace RT64 {
+             float curFrameWeight = 1.0f;
+             float prevFrameWeight = 0.0f;
+             float aspectRatioScale = 1.0f;
++            // Stereoscopic 3D parameters. When stereoMode == Off (default), no per-eye
++            // adjustment is performed and behavior matches the original mono pipeline.
++            UserConfiguration::StereoMode stereoMode = UserConfiguration::StereoMode::Off;
++            StereoEye stereoEye = StereoEye::None;
++            // Slider values 0..100 from the host application; converted to world-space
++            // separation/convergence inside processScene.
++            uint32_t stereoSeparation = 0;
++            uint32_t stereoConvergence = 50;
++            // Convergence the depth-driven loop wants, in game units, or 0 when
++            // it has nothing to say (auto convergence off, or no depth yet). A
++            // float rather than another slider value: the loop solves a
++            // continuous convergence, and whole steps would read as the depth
++            // visibly stepping. Never larger than stereoConvergence's distance:
++            // the slider stays the ceiling.
++            float stereoConvergenceAuto = 0.0f;
++            // HUD depth slider 0..100 (50 = screen plane). Below 50 pushes HUD
++            // behind the screen; above 50 makes it pop out.
++            uint32_t stereoHudDepth = 50;
+         };
+ 
++        // Per process() call: the frame's main world projection, the full-width
++        // world perspective with the most draw calls.
++        const Projection *primaryWorld = nullptr;
++
+         ProjectionProcessor();
+         ~ProjectionProcessor();
+         void setup(RenderWorker *worker);
+diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
+index d1c5273..30dcc86 100644
+--- a/src/render/rt64_shader_library.cpp
++++ b/src/render/rt64_shader_library.cpp
+@@ -46,6 +46,7 @@
+ #include "shaders/TextureResolveSamples8XPS.hlsl.spirv.h"
+ #include "shaders/VideoInterfacePSRegular.hlsl.spirv.h"
+ #include "shaders/VideoInterfacePSPixel.hlsl.spirv.h"
++#include "shaders/StereoComposePS.hlsl.spirv.h"
+ #include "shaders/FullScreenVS.hlsl.spirv.h"
+ #include "shaders/Im3DVS.hlsl.spirv.h"
+ #include "shaders/ComposePS.hlsl.spirv.h"
+@@ -92,6 +93,7 @@
+ #   include "shaders/TextureResolveSamples8XPS.hlsl.dxil.h"
+ #   include "shaders/VideoInterfacePSRegular.hlsl.dxil.h"
+ #   include "shaders/VideoInterfacePSPixel.hlsl.dxil.h"
++#   include "shaders/StereoComposePS.hlsl.dxil.h"
+ #   include "shaders/FullScreenVS.hlsl.dxil.h"
+ #   include "shaders/Im3DVS.hlsl.dxil.h"
+ #   include "shaders/ComposePS.hlsl.dxil.h"
+@@ -137,6 +139,7 @@
+ #   include "shaders/TextureResolveSamples8XPS.hlsl.metal.h"
+ #   include "shaders/VideoInterfacePSRegular.hlsl.metal.h"
+ #   include "shaders/VideoInterfacePSPixel.hlsl.metal.h"
++#   include "shaders/StereoComposePS.hlsl.metal.h"
+ #   include "shaders/FullScreenVS.hlsl.metal.h"
+ #   include "shaders/Im3DVS.hlsl.metal.h"
+ #   include "shaders/ComposePS.hlsl.metal.h"
+@@ -147,6 +150,7 @@
+ 
+ #include "shared/rt64_fb_common.h"
+ #include "shared/rt64_fb_reinterpret.h"
++#include "shared/rt64_stereo_compose.h"
+ #include "shared/rt64_texture_copy.h"
+ #include "shared/rt64_video_interface.h"
+ 
+@@ -619,6 +623,39 @@ namespace RT64 {
+             pipelineDesc.pipelineLayout = videoInterfacePixel.pipelineLayout.get();
+             videoInterfacePixel.pipeline = device->createGraphicsPipeline(pipelineDesc);
+         }
++
++        // Stereo composition. Wired in by the present queue when stereoMode != Off
++        // to pack left+right eye textures into Side-by-Side, Top-and-Bottom, or
++        // Row-Interlaced output for stereo-capable displays. Uses linear sampling
++        // since the eye textures are resolved color targets.
++        {
++            std::unique_ptr<RenderShader> stereoShader = device->createShader(CREATE_SHADER_INPUTS(StereoComposePSBlobDXIL, StereoComposePSBlobSPIRV, StereoComposePSBlobMSL, "PSMain", shaderFormat));
++
++            StereoComposeDescriptorSet stereoDescriptorSet(samplerLibrary.linear.borderBorder.get());
++            layoutBuilder.begin();
++            layoutBuilder.addPushConstant(0, 0, sizeof(interop::StereoComposeCB), RenderShaderStageFlag::PIXEL);
++            layoutBuilder.addDescriptorSet(stereoDescriptorSet);
++            layoutBuilder.end();
++            stereoCompose.pipelineLayout = layoutBuilder.create(device);
++            stereoComposeUIOverlay.pipelineLayout = layoutBuilder.create(device);
++
++            RenderGraphicsPipelineDesc pipelineDesc;
++            pipelineDesc.vertexShader = fullScreenVertexShader.get();
++            pipelineDesc.pixelShader = stereoShader.get();
++            pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM;
++            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
++            pipelineDesc.renderTargetCount = 1;
++            pipelineDesc.pipelineLayout = stereoCompose.pipelineLayout.get();
++            stereoCompose.pipeline = device->createGraphicsPipeline(pipelineDesc);
++
++            // Same shader, alpha-blended so it can be used to overlay UI on the
++            // already-composed stereo image. Both eye slots get the same UI
++            // texture so the UI appears mirrored across each half of SbS/TaB
++            // (and on every scanline for Interlaced).
++            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::AlphaBlend();
++            pipelineDesc.pipelineLayout = stereoComposeUIOverlay.pipelineLayout.get();
++            stereoComposeUIOverlay.pipeline = device->createGraphicsPipeline(pipelineDesc);
++        }
+     }
+ 
+     void ShaderLibrary::setupMultisamplingShaders(RenderInterface *rhi, RenderDevice *device, const RenderMultisampling &multisampling) {
+diff --git a/src/render/rt64_shader_library.h b/src/render/rt64_shader_library.h
+index 641f3ec..b90756b 100644
+--- a/src/render/rt64_shader_library.h
++++ b/src/render/rt64_shader_library.h
+@@ -57,6 +57,11 @@ namespace RT64 {
+         ShaderRecord videoInterfaceLinear;
+         ShaderRecord videoInterfaceNearest;
+         ShaderRecord videoInterfacePixel;
++        ShaderRecord stereoCompose;
++        // Same pixel shader as stereoCompose but with alpha blending instead of
++        // copy blending so it can be used to overlay UI content on top of the
++        // already-composed stereo world image.
++        ShaderRecord stereoComposeUIOverlay;
+ 
+         ShaderLibrary(bool usesHDR, bool usesHardwareResolve);
+         ~ShaderLibrary();
+diff --git a/src/render/rt64_stereo_depth_sampler.cpp b/src/render/rt64_stereo_depth_sampler.cpp
+new file mode 100644
+index 0000000..2a05014
+--- /dev/null
++++ b/src/render/rt64_stereo_depth_sampler.cpp
+@@ -0,0 +1,395 @@
++//
++// RT64
++//
++
++#include "rt64_stereo_depth_sampler.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <vector>
++
++#include "rt64_projection_processor.h"
++
++namespace RT64 {
++    static constexpr uint32_t DepthTexelSize = 4; // D32_FLOAT
++    // One patch occupies a whole number of 512-byte blocks, which keeps every
++    // patch's offset legal as a texture-copy placed-footprint offset.
++    static constexpr uint32_t PatchStride =
++        StereoDepthSampler::FootprintRowTexels * StereoDepthSampler::PatchSize * DepthTexelSize;
++    static constexpr uint32_t PatchBufferSize = PatchStride * StereoDepthSampler::PatchCount;
++
++    bool StereoDepthSampler::submit(RenderWorker *worker, RenderTarget *depthTarget,
++                                    uint32_t contentOriginX, uint32_t contentWidth) {
++        if ((worker == nullptr) || (depthTarget == nullptr)) {
++            return false;
++        }
++
++        // Multisampled depth can't be copied to a buffer directly, and stereo
++        // is mutually exclusive with MSAA anyway.
++        if (depthTarget->multisampling.sampleCount > 1) {
++            return false;
++        }
++
++        RenderTexture *texture = depthTarget->texture.get();
++        if (texture == nullptr) {
++            return false;
++        }
++
++        const uint32_t targetWidth = depthTarget->width;
++        const uint32_t targetHeight = depthTarget->height;
++        if ((targetWidth < PatchSize) || (targetHeight < PatchSize)) {
++            return false;
++        }
++
++        Slot &slot = slots[frameIndex % SlotCount];
++        if (slot.buffer == nullptr) {
++            slot.buffer = worker->device->createBuffer(RenderBufferDesc::ReadbackBuffer(PatchBufferSize));
++            if (slot.buffer == nullptr) {
++                return false;
++            }
++
++            // Zero it so a read that lands before the GPU has ever written this
++            // slot yields an obviously-invalid value rather than heap garbage.
++            void *mapped = slot.buffer->map();
++            if (mapped != nullptr) {
++                std::memset(mapped, 0, PatchBufferSize);
++                slot.buffer->unmap();
++            }
++        }
++
++        worker->commandList->barriers(RenderBarrierStage::COPY,
++            RenderTextureBarrier(texture, RenderTextureLayout::COPY_SOURCE));
++
++        // Spread the grid over most of the frame, stopping short of the edges
++        // where HUD-hugging geometry would drag the near statistic down.
++        //
++        // The vertical margins are deliberately ASYMMETRIC. Geometry that is
++        // permanently close to the camera and must not be chased - viewmodel-
++        // like props, a vehicle or mount filling the bottom of a minigame's
++        // frame - sits low, because that is where a game puts things attached
++        // to the viewer. The top of the frame is sky and distant scenery, which
++        // is exactly what the loop wants to see. A symmetric box has to choose
++        // between including that clutter and discarding the useful half, and
++        // including it makes convergence oscillate: such an object is near
++        // enough to win the near statistic but marginal enough to drop in and
++        // out of it, so the loop flips between two stable solves every few
++        // frames.
++        //
++        // The horizontal margins are measured against the VISIBLE span, not the
++        // whole target. A wider-than-16:9 eye is cropped to its centred 16:9
++        // slice before the viewer sees it, so on a 32:9 desktop roughly a
++        // quarter of the target at each side is rendered and thrown away.
++        // Spreading the grid across all of it lets scenery well outside the
++        // frame win the near statistic and pull convergence in for no visible
++        // reason.
++        const RenderTextureCopyLocation srcLocation = RenderTextureCopyLocation::Subresource(texture, 0);
++        // std::clamp is UB when lo > hi, so the available width is checked
++        // rather than assumed: a caller passing an origin close to the right
++        // edge would otherwise produce one.
++        const uint32_t spanX = std::min(contentOriginX, targetWidth - PatchSize);
++        const uint32_t spanAvail = targetWidth - spanX;
++        const uint32_t spanW = std::min(std::max(contentWidth, PatchSize), spanAvail);
++        const uint32_t usableW = (spanW * (100 - RoiMarginLeftPercent - RoiMarginRightPercent)) / 100;
++        const uint32_t usableH = (targetHeight * (100 - RoiMarginTopPercent - RoiMarginBottomPercent)) / 100;
++        const uint32_t originX = spanX + ((spanW * RoiMarginLeftPercent) / 100);
++        const uint32_t originY = (targetHeight * RoiMarginTopPercent) / 100;
++
++        for (uint32_t row = 0; row < PatchRows; row++) {
++            for (uint32_t col = 0; col < PatchCols; col++) {
++                const uint32_t index = (row * PatchCols) + col;
++                // Patch centres evenly spaced across the usable region.
++                const uint32_t cx = originX + ((usableW * (2 * col + 1)) / (2 * PatchCols));
++                const uint32_t cy = originY + ((usableH * (2 * row + 1)) / (2 * PatchRows));
++                uint32_t left = (cx > (PatchSize / 2)) ? (cx - (PatchSize / 2)) : 0u;
++                uint32_t top = (cy > (PatchSize / 2)) ? (cy - (PatchSize / 2)) : 0u;
++                left = std::min(left, targetWidth - PatchSize);
++                top = std::min(top, targetHeight - PatchSize);
++
++                // The footprint format must match the depth resource's own
++                // format; describing a D32_FLOAT depth surface as R32_FLOAT
++                // makes the copy invalid and it silently produces nothing.
++                const RenderTextureCopyLocation dstLocation = RenderTextureCopyLocation::PlacedFootprint(
++                    slot.buffer.get(), RenderFormat::D32_FLOAT, FootprintRowTexels, PatchSize, 1,
++                    FootprintRowTexels, uint64_t(index) * PatchStride);
++                const RenderBox srcBox(int32_t(left), int32_t(top),
++                    int32_t(left + PatchSize), int32_t(top + PatchSize));
++                worker->commandList->copyTextureRegion(dstLocation, srcLocation, 0, 0, 0, &srcBox);
++            }
++        }
++
++        // Hand the target back in the layout the rest of the frame expects.
++        worker->commandList->barriers(RenderBarrierStage::GRAPHICS,
++            RenderTextureBarrier(texture, RenderTextureLayout::SHADER_READ));
++
++        slot.queued = true;
++        frameIndex++;
++        return true;
++    }
++
++    StereoDepthSampler::Sample StereoDepthSampler::fetch() {
++        Sample result;
++        if (frameIndex < SlotCount) {
++            return result;
++        }
++
++        // The oldest slot in the ring: written SlotCount frames ago.
++        Slot &slot = slots[frameIndex % SlotCount];
++        if (!slot.queued || (slot.buffer == nullptr)) {
++            return result;
++        }
++
++        const RenderRange readRange(0, PatchBufferSize);
++        const float *data = reinterpret_cast<const float *>(slot.buffer->map(0, &readRange));
++        if (data == nullptr) {
++            return result;
++        }
++
++        // dynamic3d 4.1 - a robust percentile, never a min. One stray texel from
++        // a particle or a sliver of geometry at the patch edge must not be able
++        // to yank the result.
++        //
++        // The NEAR statistic is computed in two levels, per patch and then
++        // across patches, rather than by pooling every texel into one
++        // percentile. Pooling does not work: a low percentile over all ~46k
++        // samples needs an object to cover several percent of everything
++        // sampled before it moves the result, so a wall is found easily while a
++        // small nearby object - a crate, a ledge corner - sits inside the
++        // discarded tail and the percentile lands on the surface behind it.
++        // Pooling throws away the spatial information that would have caught
++        // it.
++        //
++        // Instead: a low percentile WITHIN each patch (robust against single
++        // stray texels from particles, but sensitive to anything filling a
++        // meaningful part of one small patch), then a low order statistic
++        // ACROSS the patch results. A small object only has to dominate one
++        // patch.
++        std::vector<float> patchSamples;
++        std::vector<float> patchNears;
++        patchSamples.reserve(PatchSize * PatchSize);
++        patchNears.reserve(PatchCount);
++
++        for (uint32_t patch = 0; patch < PatchCount; patch++) {
++            const float *patchData = data + ((size_t(patch) * PatchStride) / DepthTexelSize);
++            patchSamples.clear();
++            for (uint32_t y = 0; y < PatchSize; y++) {
++                const float *row = patchData + (size_t(y) * FootprintRowTexels);
++                for (uint32_t x = 0; x < PatchSize; x++) {
++                    const float d = row[x];
++                    // Discard cleared/far texels and anything outside a sane
++                    // device range; those are sky or an untouched buffer, not a
++                    // surface the player is looking at.
++                    if ((d > 0.0f) && (d < 1.0f)) {
++                        patchSamples.push_back(d);
++                    }
++                }
++            }
++
++            // Require enough coverage that the percentile means something.
++            if (patchSamples.size() < 32) {
++                continue;
++            }
++
++            const size_t patchNearIndex = patchSamples.size() / 4; // 25th percentile
++            std::nth_element(patchSamples.begin(), patchSamples.begin() + patchNearIndex, patchSamples.end());
++            patchNears.push_back(patchSamples[patchNearIndex]);
++        }
++
++        slot.buffer->unmap();
++
++        if (patchNears.empty()) {
++            return result;
++        }
++
++        // Smaller device depth is closer under a standard depth range, so the
++        // nearest patch is the smallest of the per-patch values. Take the second
++        // smallest when there are enough patches, so one anomalous patch cannot
++        // drive the whole loop on its own.
++        const size_t acrossIndex = (patchNears.size() >= 4) ? 1 : 0;
++        std::nth_element(patchNears.begin(), patchNears.begin() + acrossIndex, patchNears.end());
++        result.nearestDeviceDepth = patchNears[acrossIndex];
++        result.valid = true;
++        return result;
++    }
++
++    void StereoAutoConvergence::reset() {
++        historyCount = 0;
++        historyCursor = 0;
++        cutCandidateFrames = 0;
++        zEma = -1.0f;
++        invConvSmoothed = -1.0f;
++    }
++
++    float StereoAutoConvergence::update(float nearestViewZ, float manualConvergenceWorld, uint32_t separationSlider,
++                                        int32_t comfortTarget) {
++        // Same unit conversions the projection processor uses; the caller has
++        // already turned the convergence slider into a game-unit distance.
++        const float separation = stereoSeparationFraction(separationSlider);
++        const float manualConv = manualConvergenceWorld;
++
++        // Guard on separation, not on any projection term: at zero separation
++        // there is no disparity to bound and the solve would divide by zero.
++        if ((nearestViewZ <= 0.0f) || (separation <= 0.0f) || (manualConv <= 0.0f)) {
++            return manualConv;
++        }
++
++        // dynamic3d 4.2 - a temporal median before the EMA, catching
++        // single-frame spikes that the spatial statistic alone lets through.
++        history[historyCursor] = nearestViewZ;
++        historyCursor = (historyCursor + 1) % HistorySize;
++        historyCount = (historyCount < HistorySize) ? (historyCount + 1) : HistorySize;
++
++        float sorted[HistorySize];
++        for (uint32_t i = 0; i < historyCount; i++) {
++            sorted[i] = history[i];
++        }
++        std::sort(sorted, sorted + historyCount);
++        const float zMedian = sorted[historyCount / 2];
++
++        if (zEma <= 0.0f) {
++            zEma = zMedian;
++        }
++        else {
++            // Relative deadband, not absolute: a fixed threshold is
++            // simultaneously too twitchy up close and too sluggish at range.
++            const float rel = std::fabs(zMedian - zEma) / zEma;
++
++            // A camera CUT, not motion. The EMA is tuned for continuous
++            // movement and needs many frames to cross a large step, which is
++            // precisely when a newly-close framing reads worst - the reason
++            // cutscenes feel wrong even with the loop running.
++            //
++            // Measured as a RATIO, and only in the APPROACH direction (from
++            // Dino3D). |z - ema| / ema is bounded above by 1 whenever z is
++            // smaller than ema, so a threshold of 1.5 on it can never fire for
++            // anything getting closer - the snap only ever fired for cuts to a
++            // further view, which is backwards. A symmetric ratio test is its
++            // own bug: an animation holding the character close to the camera
++            // swings the near statistic past the ratio in both directions within
++            // a second or two, and every crossing answers with a hard snap - in,
++            // out, in. Receding has nothing to protect against (it only costs
++            // positive parallax, bounded by separation), so it eases out through
++            // the EMA below instead.
++            //
++            // Tested against the RAW sample rather than the median, which needs
++            // five of its nine frames before it begins to cross a step. It still
++            // has to PERSIST, for two frames, or an object entering one patch
++            // during ordinary play reads as twitching.
++            const float approachRatio = (nearestViewZ < zEma) ? (zEma / nearestViewZ) : 1.0f;
++            if (approachRatio > 2.5f) {
++                cutCandidateFrames++;
++            }
++            else {
++                cutCandidateFrames = 0;
++            }
++
++            if (cutCandidateFrames >= 2) {
++                // Land on the median of the last three raw samples: the
++                // nine-frame median still holds mostly pre-cut values, so
++                // snapping to it would only go part of the way, while a single
++                // raw sample puts the whole shot at the mercy of one frame.
++                float recent[3];
++                for (uint32_t i = 0; i < 3; i++) {
++                    recent[i] = history[(historyCursor + HistorySize - 1 - i) % HistorySize];
++                }
++
++                std::sort(recent, recent + 3);
++                zEma = recent[1];
++                invConvSmoothed = -1.0f;
++                cutCandidateFrames = 0;
++            }
++            else if (rel > 0.02f) {
++                // Asymmetric on purpose. Something moving toward the camera has
++                // to be tracked quickly for comfort; something receding should
++                // relax slowly, or convergence chases every small recession and
++                // reads as swimmy.
++                const float alpha = (zMedian < zEma) ? 0.25f : 0.05f;
++                zEma += (zMedian - zEma) * alpha;
++            }
++        }
++
++        // dynamic3d 4.3 - pop-out of the nearest object at a given convergence,
++        // as a fraction of eye width, positive when nearer than the screen.
++        // Comfort budget, expressed directly: the slider IS the permitted
++        // pop-out disparity in thousandths of screen width, so 5 means 0.5%.
++        // That makes 0 a real setting rather than an arbitrary floor - it puts
++        // the screen plane exactly on the nearest object, the most protective
++        // the loop can be. Depth alone decides: no scene classification
++        // (menus, cutscenes, first person) tightens or replaces it.
++        const float targetDisparity = float(std::clamp(comfortTarget, -50, 60)) * 0.001f;
++        // An absolute floor in game units, as DK64's. Banjo-Kazooie's world is
++        // on DK64's scale (the default convergence is 400 units), so its 4
++        // holds; Goemon's smaller world used 2. zEma * 0.25 below is the floor
++        // that actually binds at BK's distances.
++        constexpr float NearClamp = 4.0f;
++        const float halfSeparation = separation * 0.5f;
++        const float disparityAtManual = halfSeparation * ((manualConv / zEma) - 1.0f);
++
++        float convTarget = manualConv;
++        if (disparityAtManual > targetDisparity) {
++            convTarget = zEma * (1.0f + ((2.0f * targetDisparity) / separation));
++            convTarget = std::min(convTarget, manualConv);
++        }
++        // A negative comfort target intentionally drives convergence below the
++        // nearest depth. Bound it relative to that depth as well as absolutely,
++        // or at small separations the solve can push convergence to nothing.
++        convTarget = std::max(convTarget, zEma * 0.25f);
++        convTarget = std::max(convTarget, NearClamp);
++
++        // dynamic3d 4.4 - smooth the RECIPROCAL. Disparity is linear in
++        // 1/convergence, so a plain lerp of convergence accelerates
++        // perceptually as it gets small and lunges the last part of the way.
++        const float targetInv = 1.0f / convTarget;
++        if (invConvSmoothed <= 0.0f) {
++            invConvSmoothed = targetInv;
++        }
++        else {
++            // Asymmetric for the same reason the depth EMA is: closing the gap
++            // protects comfort and should be prompt, while easing back out has
++            // nothing to protect against and reads as swimmy if it hurries. A
++            // LARGER target reciprocal is a NEARER convergence.
++            const float invAlpha = (targetInv > invConvSmoothed) ? 0.14f : 0.06f;
++            invConvSmoothed += (targetInv - invConvSmoothed) * invAlpha;
++        }
++
++        return std::min(1.0f / invConvSmoothed, manualConv);
++    }
++
++    float stereoDeviceDepthToViewZ(float deviceDepth, float projM22, float projM32,
++                                   float vpScaleZ, float vpTranslateZ) {
++        if ((deviceDepth <= 0.0f) || (deviceDepth >= 1.0f)) {
++            return -1.0f;
++        }
++
++        // For a standard perspective projection, clip.z = view.z * m[2][2] + m[3][2]
++        // and clip.w = -view.z, so ndc.z = -(m[2][2] + m[3][2] / view.z) and
++        //     view.z = m[3][2] / (-ndc.z - m[2][2]).
++        //
++        // The device depth is NOT ndc.z, and undoing that takes TWO layers.
++        //
++        // First the NDC convention: the buffer holds [0,1] while the N64's
++        // GL-style projection produces ndc.z over [-1,1]. Feeding the device
++        // value in directly overestimates distance by nearly 2x.
++        //
++        // Second the RSP VIEWPORT's own depth scale and translate, which is
++        // rarely the clean half the first layer makes it look like. On the N64
++        // it is a G_MAXZ fixed-point value - 32704/65536 = 0.499023 measured in
++        // DK64 - and that 0.2% matters, because it perturbs the term that
++        // survives after almost all of m22 cancels. Assuming exactly 0.5 reads
++        // near objects correctly and everything beyond progressively CLOSER
++        // than it is (about -5% at 100 units, -20% at 1000), so the convergence
++        // loop quietly over-pulls.
++        //
++        // Fall back to the nominal remap only when no viewport was published.
++        const float ndcZ = (vpScaleZ > 1e-6f)
++            ? ((deviceDepth - vpTranslateZ) / vpScaleZ)
++            : ((2.0f * deviceDepth) - 1.0f);
++        const float denom = -ndcZ - projM22;
++        if (std::fabs(denom) < 1e-6f) {
++            return -1.0f;
++        }
++
++        const float viewZ = projM32 / denom;
++        return (viewZ > 0.0f) ? viewZ : -viewZ;
++    }
++}
+diff --git a/src/render/rt64_stereo_depth_sampler.h b/src/render/rt64_stereo_depth_sampler.h
+new file mode 100644
+index 0000000..7c8addb
+--- /dev/null
++++ b/src/render/rt64_stereo_depth_sampler.h
+@@ -0,0 +1,160 @@
++//
++// RT64
++//
++
++#pragma once
++
++#include <array>
++#include <memory>
++
++#include "rt64_render_target.h"
++
++namespace RT64 {
++    // Reads back a sparse grid of depth-buffer patches, for the depth-driven
++    // auto-convergence loop (dynamic3d 4.1).
++    //
++    // The copy is queued on the render thread and read back several frames
++    // later out of a ring of readback buffers, rather than stalling the GPU the
++    // way RT64's framebuffer-change readback does (end/execute/wait/begin).
++    // A per-frame full pipeline flush would cost more than this feature is
++    // worth, and a few frames of latency is invisible on a value that is
++    // temporally smoothed anyway.
++    //
++    // Depth arrives in DEVICE units (the depth target is D32_FLOAT). Converting
++    // that to a view-space distance needs the projection's own near/far
++    // handedness, which dynamic3d 4.1 explicitly warns not to assume - see
++    // stereoDeviceDepthToViewZ.
++    //
++    // Ported from Donkey-Kong-64-3D by way of Goemon64Recomp3D, minus DK64's
++    // aim-depth window: that fed a depth-aware crosshair, which neither Goemon
++    // nor Banjo-Kazooie (its first-person view has no reticle) has. If one is
++    // ever added, the extra contiguous patches go back in here alongside the
++    // grid.
++    struct StereoDepthSampler {
++        // Square patch of depth texels. Several of these are copied per frame
++        // rather than one big region: dynamic3d 4.1 wants the NEAR statistic
++        // taken over a wide region of interest, but a contiguous copy covering
++        // most of a 4K depth target would move tens of megabytes a frame. A
++        // sparse grid of small patches spans the same area for a fraction of it.
++        //
++        // A single centre patch is not enough on its own - the middle of the
++        // screen is mid-distance scenery while the player and the near
++        // foreground sit elsewhere in frame.
++        static constexpr uint32_t PatchSize = 32;
++        // Frame edges excluded from the near statistic, as percentages. The
++        // bottom margin is much larger than the top: see the placement code in
++        // the .cpp for why the box has to be asymmetric rather than merely
++        // wide. Raising RoiMarginBottomPercent excludes more low-frame clutter
++        // at the cost of ignoring genuinely near floor when looking down.
++        static constexpr uint32_t RoiMarginLeftPercent = 5;
++        static constexpr uint32_t RoiMarginRightPercent = 5;
++        static constexpr uint32_t RoiMarginTopPercent = 5;
++        static constexpr uint32_t RoiMarginBottomPercent = 25;
++        // Grid spanning the middle of the frame. 45 patches of 32x32 is ~46k
++        // depth texels per frame - still a small fraction of a 4K depth target,
++        // and dense enough that a near object anywhere in frame lands in
++        // several of them rather than being missed between samples.
++        static constexpr uint32_t PatchCols = 9;
++        static constexpr uint32_t PatchRows = 5;
++        static constexpr uint32_t PatchCount = PatchCols * PatchRows;
++        // Footprint rows must be 256-byte aligned for the buffer copy, and the
++        // depth format is 4 bytes per texel, so the footprint is padded out to
++        // 64 texels per row and only the first PatchSize of each are read.
++        static constexpr uint32_t FootprintRowTexels = 64;
++        // Frames of slack between queueing a copy and reading it. Enough that
++        // the GPU has long since finished without needing an explicit fence.
++        static constexpr uint32_t SlotCount = 4;
++
++        struct Slot {
++            std::unique_ptr<RenderBuffer> buffer;
++            bool queued = false;
++        };
++
++        std::array<Slot, SlotCount> slots;
++        uint32_t frameIndex = 0;
++
++        // Queue a copy of this frame's depth patches. Safe to call with a null
++        // or multisampled target; it simply does nothing.
++        //
++        // Returns true only when a copy was actually queued, so the caller can
++        // avoid reading back on a frame it did not sample. The caller runs once
++        // per framebuffer PAIR and a frame has several - the world pass plus
++        // smaller auxiliary ones whose depth is empty - so it is the caller's
++        // job to offer only the main pass.
++        //
++        // contentOriginX/contentWidth bound the part of the target the viewer
++        // actually sees, in texels -- see stereoEyeVisibleSpanX. Pass 0 and the
++        // full width when nothing is cropped. The patch grid is laid out inside
++        // that span rather than across the whole target: on an ultrawide the two
++        // are very different, and sampling the discarded margins lets geometry
++        // the player cannot see drive convergence.
++        bool submit(RenderWorker *worker, RenderTarget *depthTarget,
++                    uint32_t contentOriginX, uint32_t contentWidth);
++
++        struct Sample {
++            bool valid = false;
++            // Robust NEAR depth: a low percentile rather than the minimum, so a
++            // single stray texel from a particle or a sliver of geometry cannot
++            // slam convergence to the floor (dynamic3d 4.1).
++            float nearestDeviceDepth = -1.0f;
++        };
++
++        // Read back the oldest completed copy.
++        Sample fetch();
++    };
++
++    // Depth-driven auto-convergence (dynamic3d 4.2 - 4.5).
++    //
++    // Keeps the nearest significant on-screen object's pop-out under a comfort
++    // budget by pulling convergence in, without the player having to chase the
++    // slider. The manual value is always a CEILING: this only ever moves the
++    // screen plane closer, never further, so the slider still does what the user
++    // expects.
++    //
++    // Under the clip-space parameterization this is a single closed form with no
++    // co-scaling of separation: convergence no longer changes background
++    // disparity, so there is nothing to hold constant while pulling in.
++    struct StereoAutoConvergence {
++        // Longer than dynamic3d's suggested 5. The two-level near statistic is
++        // deliberately sensitive to small objects, so it legitimately jumps as
++        // one enters or leaves a patch; a wider temporal median rejects those
++        // transients without slowing the response to real approach.
++        static constexpr uint32_t HistorySize = 9;
++
++        float history[HistorySize] = {};
++        uint32_t historyCount = 0;
++        uint32_t historyCursor = 0;
++        float zEma = -1.0f;
++        float invConvSmoothed = -1.0f;
++        // Consecutive frames the depth has sat far away from the EMA. A camera
++        // cut stays changed; a small object flickering in and out of a patch
++        // does not, so the snap only fires once this persists.
++        uint32_t cutCandidateFrames = 0;
++
++        // nearestViewZ: robust near-depth for this frame, in game units.
++        // manualConvergenceWorld: the user's convergence as a game-unit
++        //   distance (stereoConvergenceWorldUnits of the slider's tenths).
++        // separationSlider: the user's separation, in slider points.
++        // Returns the convergence to apply, in game units, which is the manual
++        // value when there is nothing to protect against. Continuous rather
++        // than rounded - see ProjectionProcessor::stereoConvergenceAuto.
++        // comfortTarget: permitted pop-out in thousandths of screen width.
++        //   Signed - negative puts the screen plane in front of the nearest
++        //   object, so the whole scene sits behind the screen.
++        float update(float nearestViewZ, float manualConvergenceWorld, uint32_t separationSlider,
++                     int32_t comfortTarget);
++
++        // Snap back to the manual value rather than easing out, which would read
++        // as unexplained drift after the user turns the feature off.
++        void reset();
++    };
++
++    // Convert a device depth value to a positive view-space distance, given the
++    // two depth-related elements of the projection the frame was rendered with
++    // (m[2][2] and m[3][2]) and the RSP viewport's depth scale and translate
++    // (vpScaleZ 0 = no viewport, fall back to the nominal remap). Returns <= 0
++    // when the sample is invalid (cleared depth, degenerate projection). Taking
++    // scalars rather than the matrix keeps this header free of interop types.
++    float stereoDeviceDepthToViewZ(float deviceDepth, float projM22, float projM32,
++                                   float vpScaleZ, float vpTranslateZ);
++}
+diff --git a/src/render/rt64_stereo_renderer.cpp b/src/render/rt64_stereo_renderer.cpp
+new file mode 100644
+index 0000000..bab7abe
+--- /dev/null
++++ b/src/render/rt64_stereo_renderer.cpp
+@@ -0,0 +1,147 @@
++//
++// RT64
++//
++
++#include "rt64_stereo_renderer.h"
++
++#include "shared/rt64_hlsl.h"
++#include "shared/rt64_stereo_compose.h"
++
++#include "rt64_vi_renderer.h"
++
++namespace RT64 {
++    void stereoEyeVisibleSpanX(float contentWidth, float contentHeight,
++                               float &outOriginX, float &outWidth) {
++        outOriginX = 0.0f;
++        outWidth = contentWidth;
++        if ((contentWidth <= 0.0f) || (contentHeight <= 0.0f)) {
++            return;
++        }
++
++        constexpr float kTargetEyeAspect = 16.0f / 9.0f;
++        const float contentAspect = contentWidth / contentHeight;
++        if (contentAspect > (kTargetEyeAspect + 1e-4f)) {
++            outWidth = contentWidth * (kTargetEyeAspect / contentAspect);
++            outOriginX = (contentWidth - outWidth) * 0.5f;
++        }
++    }
++
++    StereoRenderer::StereoRenderer() { }
++
++    StereoRenderer::~StereoRenderer() { }
++
++    void StereoRenderer::render(const RenderParams &p) {
++        const ShaderRecord *shader = p.isUIOverlay
++            ? &p.shaderLibrary->stereoComposeUIOverlay
++            : &p.shaderLibrary->stereoCompose;
++        const RenderSampler *sampler = p.shaderLibrary->samplerLibrary.linear.borderBorder.get();
++
++        // Use a separate descriptor set per pipeline so the world and UI passes
++        // can keep their texture bindings independent within a single frame.
++        std::unique_ptr<StereoComposeDescriptorSet> &activeSet = p.isUIOverlay ? uiOverlayDescriptorSet : descriptorSet;
++        const RenderSampler *&activeSampler = p.isUIOverlay ? uiOverlayDescriptorSetSampler : descriptorSetSampler;
++        if ((activeSet == nullptr) || (activeSampler != sampler)) {
++            activeSet = std::make_unique<StereoComposeDescriptorSet>(sampler, p.device);
++            activeSampler = sampler;
++        }
++
++        // For the UI overlay we bind the same texture to both eye slots so the
++        // shader's SbS/TaB/Interlaced logic naturally mirrors the UI across
++        // halves/rows.
++        RenderTexture *rightForBind = p.isUIOverlay ? p.leftTexture : p.rightTexture;
++        activeSet->setTexture(activeSet->gLeftEye, p.leftTexture, RenderTextureLayout::SHADER_READ);
++        activeSet->setTexture(activeSet->gRightEye, rightForBind, RenderTextureLayout::SHADER_READ);
++
++        // World stereo composition uses VIRenderer's letterbox/pillarbox math so
++        // the game content sits in the same region as the mono path. The UI
++        // overlay, on the other hand, must cover the entire swap chain — the
++        // Configuration GUI is authored for the full window, not the 4:3 VI
++        // viewport. The fillFullTarget path (used by LeiaSR) also wants the
++        // full extent because the weaver expects a packed stereo image
++        // covering the entire input texture, with no letterbox.
++        RenderViewport viewport;
++        RenderRect scissor;
++        if (p.isUIOverlay || p.fillFullTarget) {
++            const float targetW = p.targetWidth ? float(p.targetWidth) : float(p.swapChain->getWidth());
++            const float targetH = p.targetHeight ? float(p.targetHeight) : float(p.swapChain->getHeight());
++            viewport = RenderViewport(0.0f, 0.0f, targetW, targetH);
++            scissor = RenderRect(0, 0, lround(targetW), lround(targetH));
++        }
++        else {
++            VIRenderer::getViewportAndScissor(p.swapChain, *p.vi, p.resolutionScale, p.downsamplingScale, p.removeBlackBorders, viewport, scissor);
++        }
++        p.commandList->setViewports(viewport);
++        p.commandList->setScissors(scissor);
++
++        // Zero-init so the padding word (_pad0) doesn't carry uninitialized
++        // bytes into the GPU buffer.
++        interop::StereoComposeCB pushConstants = {};
++        pushConstants.contentOrigin = { 0.0f, 0.0f };
++        if (p.isUIOverlay) {
++            // Force the shader's videoResolution/textureResolution ratio to 1
++            // so the no-op rescale at the bottom of PSMain leaves the
++            // normalized UV unchanged, then SampleEye's overlay-mode branch
++            // samples the full UI texture across each eye half.
++            pushConstants.videoResolution = { 1.0f, 1.0f };
++            pushConstants.textureResolution = { 1.0f, 1.0f };
++            pushConstants.gamma = 1.0f;
++        } else if (p.fillFullTarget) {
++            // Default fillFullTarget: sample the full eye texture across each
++            // SbS / TaB / Interlaced / LeiaSR-intermediate slot. The texture's
++            // content already covers the canvas (Expand mode widens the FoV
++            // to fill it), so each half gets the whole rendered view
++            // stretched/squished to fit — the "fills the half" behavior the
++            // user picked as the default.
++            const float texW = static_cast<float>(p.textureWidth ? p.textureWidth : 1);
++            const float texH = static_cast<float>(p.textureHeight ? p.textureHeight : 1);
++            pushConstants.videoResolution = { texW, texH };
++            pushConstants.textureResolution = { texW, texH };
++            pushConstants.contentOrigin = { 0.0f, 0.0f };
++            pushConstants.gamma = p.vi ? p.vi->gamma() : 1.0f;
++
++            // When the rendered view is wider than 16:9 per eye (typical on
++            // ultrawide / 32:9 desktops, where full-SbS AR glasses split the
++            // image into two 16:9 halves), crop each eye to its centered 16:9
++            // slice so the glasses see correctly-proportioned content instead
++            // of a horizontally squashed view. On 16:9 displays texAspect is
++            // ~16:9 and this is a no-op.
++            // stereoEyeVisibleSpanX owns the rule; the depth sampler derives
++            // its region of interest from the same function so the two cannot
++            // drift. The origin is in normalized TEXTURE uv, hence the divide.
++            float visibleOriginX = 0.0f;
++            float visibleW = texW;
++            stereoEyeVisibleSpanX(texW, texH, visibleOriginX, visibleW);
++            if (visibleW < texW) {
++                pushConstants.videoResolution = { visibleW, texH };
++                pushConstants.contentOrigin = { visibleOriginX / texW, 0.0f };
++            }
++        } else {
++            pushConstants.videoResolution = (hlslpp::float2(p.vi->fbSize()) * p.resolutionScale) / float(p.downsamplingScale);
++            pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
++            pushConstants.gamma = p.vi->gamma();
++        }
++        // LeiaSR's intermediate is SbS-packed, so the shader uses the
++        // SideBySide split for it too. Translate to the layout the shader
++        // (PSMain case 1) actually knows about rather than passing an enum
++        // value that would fall through to the default branch.
++        auto shaderStereoMode = p.stereoMode;
++        if (shaderStereoMode == UserConfiguration::StereoMode::LeiaSR) {
++            shaderStereoMode = UserConfiguration::StereoMode::SideBySide;
++        }
++        pushConstants.stereoMode = static_cast<uint32_t>(shaderStereoMode);
++        pushConstants.useUIOverlayMode = p.isUIOverlay ? 1u : 0u;
++        // The UI overlay pass gets the same two values as the world pass on
++        // purpose: the remap is affine, so applying it to both layers is
++        // identical to applying it once to the blended result, and the UI is
++        // exactly the high-contrast content that ghosts worst.
++        pushConstants.ghostContrast = p.ghostContrast;
++        pushConstants.ghostBlackFloor = p.ghostBlackFloor;
++
++        p.commandList->setPipeline(shader->pipeline.get());
++        p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
++        p.commandList->setGraphicsDescriptorSet(activeSet->get(), 0);
++        p.commandList->setGraphicsPushConstants(0, &pushConstants);
++        p.commandList->setVertexBuffers(0, nullptr, 0, nullptr);
++        p.commandList->drawInstanced(3, 1, 0, 0);
++    }
++};
+diff --git a/src/render/rt64_stereo_renderer.h b/src/render/rt64_stereo_renderer.h
+new file mode 100644
+index 0000000..ab3d8eb
+--- /dev/null
++++ b/src/render/rt64_stereo_renderer.h
+@@ -0,0 +1,97 @@
++//
++// RT64
++//
++
++#pragma once
++
++#include "common/rt64_user_configuration.h"
++#include "hle/rt64_vi.h"
++
++#include "rt64_descriptor_sets.h"
++#include "rt64_shader_library.h"
++
++namespace RT64 {
++    // The horizontal slice of a rendered eye that the stereo compose actually
++    // SHOWS, in the same units as the content passed in.
++    //
++    // When a rendered eye is wider than 16:9 the compose crops it to its centred
++    // 16:9 slice - the ultrawide / 32:9 case, where full-SbS glasses split the
++    // panel into two 16:9 halves. Everything outside that slice is rendered and
++    // then discarded.
++    //
++    // Shared rather than reimplemented, because anything that has to agree with
++    // what the viewer actually sees derives from it: the auto-convergence depth
++    // sampler, whose region of interest would otherwise span the discarded
++    // margins and let off-screen geometry drive convergence. A second copy of
++    // the rule is a second thing to keep in step.
++    void stereoEyeVisibleSpanX(float contentWidth, float contentHeight,
++                               float &outOriginX, float &outWidth);
++
++    // Mirrors VIRenderer but binds two eye textures and the stereoCompose
++    // pipeline so the final present packs the image into Side-by-Side,
++    // Top-and-Bottom, or Row-Interlaced output. Reuses VIRenderer's viewport
++    // and scissor math so windowed/letterbox/pillarbox behaviour matches the
++    // mono path.
++    struct StereoRenderer {
++        std::unique_ptr<StereoComposeDescriptorSet> descriptorSet;
++        // Separate descriptor set for the UI overlay pipeline so we don't
++        // disturb the world descriptor's texture bindings between the two
++        // back-to-back draws in a single frame.
++        std::unique_ptr<StereoComposeDescriptorSet> uiOverlayDescriptorSet;
++        const RenderSampler *descriptorSetSampler = nullptr;
++        const RenderSampler *uiOverlayDescriptorSetSampler = nullptr;
++
++        struct RenderParams {
++            RenderDevice *device = nullptr;
++            RenderCommandList *commandList = nullptr;
++            RenderTexture *leftTexture = nullptr;
++            RenderTexture *rightTexture = nullptr;
++            const RenderSwapChain *swapChain = nullptr;
++            const ShaderLibrary *shaderLibrary = nullptr;
++            RenderFormat textureFormat = RenderFormat::UNKNOWN;
++            hlslpp::float2 resolutionScale;
++            uint32_t downsamplingScale = 0;
++            uint32_t textureWidth = 0;
++            uint32_t textureHeight = 0;
++            UserConfiguration::StereoMode stereoMode = UserConfiguration::StereoMode::Off;
++            const VI *vi = nullptr;
++            bool removeBlackBorders = false;
++            // When true, use the alpha-blended pipeline and bind leftTexture to
++            // both eye slots. Used for stamping UI content over the already
++            // composed stereo world image.
++            bool isUIOverlay = false;
++            // When non-zero, use these dimensions instead of the swap chain
++            // for the viewport/scissor. Set by the LeiaSR path so the compose
++            // step renders to a desktop-sized off-screen intermediate that's
++            // then fed to the lenticular weaver. Zero falls back to the
++            // existing swap-chain-derived viewport math.
++            uint32_t targetWidth = 0;
++            uint32_t targetHeight = 0;
++            // When true, fill the full target with the SbS/TaB/Interlaced
++            // image (no VIRenderer letterbox/pillarbox). Used by the LeiaSR
++            // path because the weaver expects a packed stereo image covering
++            // the entire input texture, not a letterboxed sub-region.
++            bool fillFullTarget = false;
++            // Aspect-ratio scale that was used to size the eye texture
++            // (workloadConfig.aspectRatioTarget / aspectRatioSource). When
++            // greater than 1 (e.g. Expand mode on a wide swap chain), the
++            // projection processor narrows the projection by 1/aspectRatioScale,
++            // so the rendered content fills only the center 1/aspectRatioScale
++            // of the texture width with pillarbox on each side. We use this to
++            // compute contentOrigin in fillFullTarget mode so each eye slot
++            // samples the actual content area instead of carrying the
++            // pillarbox through to the SbS output. Defaults to 1 (no
++            // adjustment) which preserves the previous behavior.
++            float aspectRatioScale = 1.0f;
++            // Ghost-reduction levers forwarded to the compose shader. Defaults
++            // are the exact no-ops, so a caller that doesn't set them gets the
++            // untouched image.
++            float ghostContrast = 1.0f;
++            float ghostBlackFloor = 0.0f;
++        };
++
++        StereoRenderer();
++        ~StereoRenderer();
++        void render(const RenderParams &p);
++    };
++};
+diff --git a/src/render/rt64_transform_processor.cpp b/src/render/rt64_transform_processor.cpp
+index cd8004d..0a28d8a 100644
+--- a/src/render/rt64_transform_processor.cpp
++++ b/src/render/rt64_transform_processor.cpp
+@@ -10,7 +10,7 @@
+ 
+ namespace RT64 {
+     // TransformProcessor
+-    
++
+     TransformProcessor::TransformProcessor() { }
+ 
+     TransformProcessor::~TransformProcessor() { }
+@@ -69,7 +69,7 @@ namespace RT64 {
+             }
+         }
+     }
+-    
++
+     void TransformProcessor::upload(const ProcessParams &p) {
+         uploads.clear();
+ 
+diff --git a/src/shaders/StereoComposePS.hlsl b/src/shaders/StereoComposePS.hlsl
+new file mode 100644
+index 0000000..1e6febe
+--- /dev/null
++++ b/src/shaders/StereoComposePS.hlsl
+@@ -0,0 +1,163 @@
++//
++// RT64
++//
++
++#include "shared/rt64_stereo_compose.h"
++
++[[vk::push_constant]] ConstantBuffer<StereoComposeCB> gConstants : register(b0);
++Texture2D<float4> gLeftEye  : register(t1);
++Texture2D<float4> gRightEye : register(t2);
++SamplerState gSampler : register(s3);
++
++// World pass: mirrors VideoInterfacePS::SampleInput (border clamping, gamma
++// correction, opaque-alpha output) but allows the content area to live in
++// the middle of the texture (Expand mode pillarboxes the texture). UI overlay
++// pass: samples the source UV directly and returns the texel as-is so alpha-
++// transparent regions stay transparent and the UI's full-screen layout isn't
++// squeezed to a sub-region.
++float4 SampleEye(Texture2D<float4> tex, float2 uv) {
++    if (gConstants.useUIOverlayMode != 0) {
++        // Slightly reduce the UI's opacity so gameplay remains visible through
++        // it. 0.75 keeps the GUI clearly readable but lets enough of the world
++        // bleed through to feel non-blocking.
++        float4 c = tex.SampleLevel(gSampler, saturate(uv), 0);
++        c.a *= 0.75f;
++        return c;
++    }
++    // Content rect in normalized texture UV space:
++    //   origin = gConstants.contentOrigin
++    //   extent = videoResolution / textureResolution
++    // For full-texture content (Original / non-Expand modes) origin is 0 and
++    // extent is 1, matching the original VI sampling exactly.
++    const float2 ContentExtent = gConstants.videoResolution / gConstants.textureResolution;
++    const float2 ContentMin = gConstants.contentOrigin;
++    const float2 ContentMax = ContentMin + ContentExtent;
++    const float2 HalfPixel = float2(0.5f, 0.5f) / gConstants.textureResolution;
++    float2 outsideBorder = step(ContentMax, uv) + step(uv + HalfPixel, ContentMin);
++    float4 sampledColor = tex.SampleLevel(gSampler, clamp(uv, ContentMin + HalfPixel, ContentMax - HalfPixel), 0);
++    float4 gammaCorrectedColor = pow(sampledColor, gConstants.gamma);
++    gammaCorrectedColor.rgb *= max(1.0f - outsideBorder.x - outsideBorder.y, 0.0f);
++    gammaCorrectedColor.a = 1.0f;
++    return gammaCorrectedColor;
++}
++
++// Ghost reduction (anti-crosstalk range compression). Every stereo display
++// leaks part of each eye's image into the other, and how visible that leak is
++// depends on the brightness difference between the eyes — so compressing the
++// signal range before it reaches the display reduces what's visible. Displays
++// that cancel crosstalk themselves (autostereo panels, LeiaSR) pre-subtract a
++// fraction of the opposite eye, which drives values past the ends of the range
++// where the render target clamps them; the clamped part is what survives as a
++// ghost, so the black lift exists to give that subtraction foot-room.
++//
++//   contrast: squeezes toward mid-grey, shrinking |L - R| directly. Costs
++//             contrast across the whole image. 1.0 = off.
++//   lift:     raises the black floor and leaves white alone, which is where
++//             cancellation clips. Costs black level. 0.0 = off. Only helps on
++//             displays that actually cancel.
++//
++// No gamma decode here on purpose: this runs on values already in the
++// encoding we hand the display, and the LeiaSR weaver is created with
++// SetShaderSRGBConversion(false, false) — it cancels in exactly these values,
++// so we must pivot around 0.5 in the same space rather than in linear light.
++// Being "more correct" than the runtime only desynchronises the two.
++//
++// The remap is affine, and an affine remap commutes exactly with alpha
++// blending as long as both layers get the same coefficients. That's what lets
++// the UI overlay pass apply it to its own samples and still land on the same
++// result as one remap over the finished composite — which matters, because a
++// bright HUD over a dark scene is the content that ghosts worst.
++float3 GhostReduce(float3 c) {
++    if ((gConstants.ghostContrast >= 1.0f) && (gConstants.ghostBlackFloor <= 0.0f)) {
++        return c;
++    }
++    float3 v = saturate(c);
++    v = (v - 0.5f) * gConstants.ghostContrast + 0.5f;
++    v = v * (1.0f - gConstants.ghostBlackFloor) + gConstants.ghostBlackFloor;
++    return saturate(v);
++}
++
++float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
++    // Default: pass through left eye (matches VideoInterfacePSRegular behavior so
++    // that any unrecognized mode produces a usable mono frame instead of black).
++    float2 leftSampleUv = uv;
++    float2 rightSampleUv = uv;
++    bool useRight = false;
++    bool mixEyes = false;
++
++    switch (gConstants.stereoMode) {
++    case 1: // Side-by-Side: x in [0, 0.5) -> left, x in [0.5, 1] -> right.
++        if (uv.x < 0.5f) {
++            leftSampleUv = float2(uv.x * 2.0f, uv.y);
++        } else {
++            rightSampleUv = float2((uv.x - 0.5f) * 2.0f, uv.y);
++            useRight = true;
++        }
++        break;
++    case 2: // Top-and-Bottom: y in [0, 0.5) -> left, y in [0.5, 1] -> right.
++        if (uv.y < 0.5f) {
++            leftSampleUv = float2(uv.x, uv.y * 2.0f);
++        } else {
++            rightSampleUv = float2(uv.x, (uv.y - 0.5f) * 2.0f);
++            useRight = true;
++        }
++        break;
++    case 3: // Row interlaced: alternate scanlines (even = left, odd = right).
++        useRight = (uint(pos.y) & 1u) == 1u;
++        break;
++    case 4: // Column interlaced: alternate pixel columns (even = left, odd = right).
++        useRight = (uint(pos.x) & 1u) == 1u;
++        break;
++    case 5: // Checkerboard: alternate eye per 1x1 cell (sum of row+col parity).
++        useRight = ((uint(pos.x) + uint(pos.y)) & 1u) == 1u;
++        break;
++    case 6: // Anaglyph (red/cyan): sample both eyes, mix channels.
++        mixEyes = true;
++        break;
++    default:
++        break;
++    }
++
++    // Map the per-eye uv (0..1 across each eye's slot) onto the eye texture's
++    // content rect: [contentOrigin, contentOrigin + videoResolution /
++    // textureResolution]. When contentOrigin is zero and videoResolution ==
++    // textureResolution this collapses to the identity uv mapping, matching
++    // the original VI sampling.
++    leftSampleUv  = gConstants.contentOrigin + (leftSampleUv  / gConstants.textureResolution) * gConstants.videoResolution;
++    rightSampleUv = gConstants.contentOrigin + (rightSampleUv / gConstants.textureResolution) * gConstants.videoResolution;
++
++    if (mixEyes) {
++        // UI overlay path always has both eye slots bound to the same UI
++        // texture and runs through an AlphaBlend pipeline that depends on
++        // the sample's real alpha. Mixing channels and forcing alpha=1.0
++        // would write solid (mix-rgb) across the whole swap chain — for
++        // pixels where the UI is transparent the rgb is zero, so the entire
++        // screen would blank out. Sidestep the mix in UI mode and return the
++        // UI sample untouched so the overlay blends normally.
++        if (gConstants.useUIOverlayMode != 0) {
++            float4 uiColor = SampleEye(gLeftEye, leftSampleUv);
++            uiColor.rgb = GhostReduce(uiColor.rgb);
++            return uiColor;
++        }
++        // Red-cyan anaglyph using a full cross-talk RGB matrix. Each output
++        // channel takes weighted contributions from BOTH eyes (positive from
++        // its "own" eye, small negatives from the other) which cancels the
++        // imperfect blocking of consumer red/cyan filters and produces a
++        // noticeably less retinal-rivalry-prone image than the simpler
++        // Dubois matrix that ignores cross-eye terms. Wear glasses with the
++        // red lens on the LEFT eye.
++        float4 cA = SampleEye(gLeftEye,  leftSampleUv);
++        float4 cB = SampleEye(gRightEye, rightSampleUv);
++        float r = saturate( 0.437 * cA.r + 0.449 * cA.g + 0.164 * cA.b
++                           - 0.011 * cB.r - 0.032 * cB.g - 0.007 * cB.b);
++        float g = saturate(-0.062 * cA.r - 0.062 * cA.g - 0.024 * cA.b
++                           + 0.377 * cB.r + 0.761 * cB.g + 0.009 * cB.b);
++        float b = saturate(-0.048 * cA.r - 0.050 * cA.g - 0.017 * cA.b
++                           - 0.026 * cB.r - 0.093 * cB.g + 1.234 * cB.b);
++        return float4(GhostReduce(float3(r, g, b)), 1.0f);
++    }
++    float4 outColor = useRight ? SampleEye(gRightEye, rightSampleUv)
++                                : SampleEye(gLeftEye, leftSampleUv);
++    outColor.rgb = GhostReduce(outColor.rgb);
++    return outColor;
++}
+diff --git a/src/shared/rt64_stereo_compose.h b/src/shared/rt64_stereo_compose.h
+new file mode 100644
+index 0000000..872f68c
+--- /dev/null
++++ b/src/shared/rt64_stereo_compose.h
+@@ -0,0 +1,51 @@
++//
++// RT64
++//
++
++#pragma once
++
++#include "shared/rt64_hlsl.h"
++
++#ifdef HLSL_CPU
++namespace interop {
++#endif
++    // Push constants for the stereo composition pixel shader. Mirrors
++    // RT64::UserConfiguration::StereoMode integer values:
++    //   1 = Side-by-Side
++    //   2 = Top-and-Bottom
++    //   3 = Row Interlaced
++    struct StereoComposeCB {
++        float2 videoResolution;   // offset 0
++        float2 textureResolution; // offset 8 — ends the first 16-byte chunk
++        float gamma;              // offset 16
++        uint stereoMode;          // offset 20
++        // When non-zero, the shader bypasses VI-style sampling (videoResolution
++        // / textureResolution clamping, gamma correction, opaque-alpha output)
++        // and instead samples the source UV directly so a UI texture rendered
++        // at the swap-chain's full resolution gets blitted into each eye half
++        // with its original alpha intact.
++        uint useUIOverlayMode;    // offset 24
++        // Padding so the next field (a float2) doesn't cross the 32-byte
++        // boundary. HLSL constant-buffer packing forbids vectors from
++        // straddling 16-byte boundaries; without this pad the shader sees
++        // contentOrigin at offset 32 while C++ writes it at 28, which
++        // scrambled useUIOverlayMode and broke the UI overlay path.
++        uint _pad0;               // offset 28
++        // Top-left corner of the eye texture's content area, in normalized
++        // texture-UV space. Zero when content fills the full texture; positive
++        // when Expand mode placed the content in the middle of a wider canvas
++        // with pillarbox bars on the sides. Used in stereo compose to skip
++        // those pillarbox bars so each SbS/TaB/Interlaced eye slot shows the
++        // game content directly. Default 0 keeps backward compatibility.
++        float2 contentOrigin;     // offset 32
++        // Ghost-reduction (anti-crosstalk) levers, applied last in the shader.
++        // ghostContrast 1.0 and ghostBlackFloor 0.0 are exact no-ops and the
++        // shader skips the math for them. These two floats consume the tail
++        // padding the struct already had (40 bytes rounded up to 48), so the
++        // constant buffer size is unchanged.
++        float ghostContrast;      // offset 40
++        float ghostBlackFloor;    // offset 44 — closes the 48-byte chunk
++    };
++#ifdef HLSL_CPU
++};
++#endif

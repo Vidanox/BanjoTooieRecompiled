@@ -55,6 +55,7 @@
 #include "funcs.h"
 #include "register_overlays.hpp"
 #include "rom_decompression.hpp"
+#include "stereo.hpp"
 #include "tooie_visibility.hpp"
 
 #ifdef _WIN32
@@ -365,11 +366,15 @@ void initialize_config() {
 
     recompui::config::GeneralTabOptions general_options{};
     recompui::config::create_general_tab(general_options);
-    recompui::config::create_graphics_tab();
+    recomp::config::Config &graphics_config = recompui::config::create_graphics_tab();
+    tooie::stereo::add_graphics_options(graphics_config);
     recompui::config::create_controls_tab();
     recompui::config::create_sound_tab();
     recompui::config::create_mods_tab();
     recompui::config::finalize();
+
+    // Hand the saved stereo settings to the renderer before the first frame.
+    tooie::stereo::push_config_to_renderer();
 }
 
 // The launcher wallpaper.

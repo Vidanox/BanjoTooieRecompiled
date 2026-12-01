@@ -37,9 +37,12 @@ def build_and_run(directory,sources):
     exe=directory/('check.exe' if windows else 'check')
     cmd=[compiler,'/nologo',*objs,'/Fe'+str(exe)] if windows else [compiler,*objs,'-o',str(exe)]
     subprocess.run(cmd,check=True,cwd=directory);subprocess.run([str(exe)],check=True)
-config="""#include <atomic>
+config="""#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include "recomp.h"
+// Stereo 3D off: the checks below cover the aspect ratio widening alone.
+namespace tooie::stereo { float frustum_margin(){return 1.0f;} }
 namespace ultramodern::renderer {
 enum class AspectRatio {Original,Expand,Manual};
 struct Config {AspectRatio ar_option;};

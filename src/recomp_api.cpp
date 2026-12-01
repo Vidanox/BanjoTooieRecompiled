@@ -23,6 +23,7 @@
 // `$t0` is the thunk address rather than a function. A `[[patches.hook]]` at
 // 0x80081F5C replaces that tail with a call back into this function.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -36,6 +37,7 @@
 #include "funcs.h"
 #include "recomp.h"
 #include "register_overlays.hpp"
+#include "stereo.hpp"
 #include "tooie_recomp.h"
 #include "tooie_visibility.hpp"
 
@@ -807,12 +809,14 @@ float display_aspect_ratio() {
 // accumulates. Only the two horizontal planes change; all original visibility
 // consumers retain their own box/sphere tests, including the zoomed FOV.
 extern "C" void tooie_expand_frustum(uint8_t* rdram, recomp_context* ctx) {
-    if (ultramodern::renderer::get_graphics_config().ar_option !=
+    float expansion = 1.0f;
+    if (ultramodern::renderer::get_graphics_config().ar_option ==
         ultramodern::renderer::AspectRatio::Expand) {
-        return;
+        expansion = std::max(tooie::visibility::display_aspect_ratio() /
+                             (4.0f / 3.0f), 1.0f);
     }
-    const float expansion = tooie::visibility::display_aspect_ratio() /
-                            (4.0f / 3.0f);
+    // Stereo needs a little extra on both sides for what only one eye sees.
+    expansion *= tooie::stereo::frustum_margin();
     if (expansion <= 1.0f) {
         return;
     }
@@ -1077,6 +1081,9 @@ static_assert(kSkyProjectionStretchFlags == 0x02108AAAU,
 constexpr uint32_t kGameplayProjectionId = 0x00001000U;
 constexpr uint32_t kSkyboxProjectionId = 0x00001001U;
 constexpr uint32_t kOrthoProjectionId = 0x00001002U;
+// A perspective projection that stereo 3D must leave flat. RT64 only applies
+// camera separation to the gameplay and skybox ids.
+constexpr uint32_t kFlatProjectionId = 0x00001009U;
 
 // Tooie globals, each confirmed against the generated code that reads it:
 // func_800DCF48 loads the animation matrix list as its second argument, and
@@ -1331,6 +1338,8 @@ thread_local uint32_t g_sky_draw_depth = 0;
 // Which sky layer the draw loop is on, set at the loop head where the counter
 // lives, and read by the root-group hook that tags the layer's model matrix.
 thread_local uint32_t g_sky_layer = 0;
+// Set for the duration of the screen transition draw (single exit).
+thread_local bool g_transition_draw = false;
 
 } // namespace
 
@@ -1688,6 +1697,16 @@ extern "C" void tooie_rt64_sky_scope(uint8_t* rdram, recomp_context* ctx,
     }
 }
 
+// gctransitionDll_entrypoint_0 draws the screen transitions through the same
+// perspective builder as the world. Stage 1 runs on entry, stage 2 at its exit.
+extern "C" void tooie_stereo_transition_scope(uint8_t* rdram,
+                                              recomp_context* ctx,
+                                              uint32_t stage) {
+    (void)rdram;
+    (void)ctx;
+    g_transition_draw = (stage == 1U);
+}
+
 // The sky draw loop head carries the layer index in `$s2`, so record it there;
 // the root-group hook reads it when the layer's model matrix is tagged. The
 // loop's layers can be skipped (`model_bins[i] == 0`), so the index has to come
@@ -1751,6 +1770,10 @@ extern "C" void tooie_rt64_tag_projection(uint8_t* rdram, recomp_context* ctx,
             if (rt64_sky_view_nointerp()) {
                 flags = (flags & ~0x78U) | (kSkyProjectionGroupFlags & 0x78U);
             }
+        }
+        else if (g_transition_draw && tooie::stereo::frustum_margin() > 1.0f) {
+            // Only with stereo on, so the tags are unchanged otherwise.
+            transform_id = kFlatProjectionId;
         }
         else {
             transform_id = kGameplayProjectionId;

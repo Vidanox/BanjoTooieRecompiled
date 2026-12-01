@@ -779,7 +779,7 @@ mean what it appeared to mean.** The rules that follow from that:
 
 ## 11. Working on this repository
 
-### Dependencies are submodules, and three carry required patches
+### Dependencies are submodules, and they carry required patches
 
 See `README.md` "Dependencies". After cloning:
 
@@ -788,7 +788,7 @@ python tools/setup_deps.py        # fetch submodules and apply patches
 python tools/setup_deps.py --check
 ```
 
-⚠ **`git status` always shows the three patched submodules as modified.** The
+⚠ **`git status` always shows the patched submodules as modified.** The
 gitlink pins the upstream commit while the working tree holds the patch
 uncommitted. `git submodule update` therefore **reverts the patches** — re-run
 `setup_deps.py` afterwards.
@@ -800,6 +800,13 @@ must be regenerated into its `patches/*.patch`:
 # after editing lib/<dep>, regenerate against its pinned commit
 git -C lib/<dep> diff <pinned-commit> > patches/<dep>.patch
 ```
+
+`lib/rt64` has two stacked patches, `rt64.patch` then `rt64_stereo.patch`, so a
+plain diff against the pinned commit mixes them. To regenerate one, commit the
+other in a scratch copy of the submodule and diff against that commit. The other
+stereo patches are `plume_stereo.patch` (`lib/rt64/src/contrib/plume`) and
+`RecompFrontend_stereo.patch`. `rt64_stereo.patch` adds files, so use
+`git add -A` and `git diff --cached` to include them.
 
 This is the single way this repository can silently regress. Check with
 `git ls-files -s lib/` for the pinned commits.

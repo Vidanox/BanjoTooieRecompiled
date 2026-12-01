@@ -477,6 +477,18 @@ func = "func_800DCF48"
 before_vram = 0x800DD014
 text = "tooie_rt64_pop_player_bone(rdram, ctx);"
 
+# Brackets the screen transition draw, so stereo 3D can keep its perspective
+# projection flat. 0x80800878 is the function's only `jr $ra`.
+[[patches.hook]]
+func = "gctransitionDll_entrypoint_0"
+before_vram = 0x80800324
+text = "tooie_stereo_transition_scope(rdram, ctx, 1);"
+
+[[patches.hook]]
+func = "gctransitionDll_entrypoint_0"
+before_vram = 0x80800878
+text = "tooie_stereo_transition_scope(rdram, ctx, 2);"
+
 # func_800BFD6C is Tooie's sky draw: it sets near/far to 5..15000, fills the
 # screen, loads its own projection, then draws up to three sky layers through
 # the shared model renderer (func_800DE448 -> func_800DE498) -- the same entry
