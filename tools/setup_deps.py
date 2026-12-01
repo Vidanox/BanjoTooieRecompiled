@@ -2,8 +2,8 @@
 """Fetch the runtime dependencies and apply the patches the port needs.
 
 The submodules under `lib/` carry local patches: fixes the game requires
-(without them it either fails to boot or renders the skybox black) and the
-stereoscopic 3D support. Upstream does not carry them (see README
+(without them it either fails to boot or renders the skybox black), the
+stereoscopic 3D support and live matching of Rice-named texture packs. Upstream does not carry them (see README
 "Dependencies"), so they live in `patches/` and are applied to the submodule
 working trees here. A dependency may have several patches, applied in order.
 
@@ -26,7 +26,7 @@ PATCHES = os.path.join(ROOT, "patches")
 # (submodule path, patch files in the order they apply).
 DEPS = [
     ("lib/N64ModernRuntime", ["N64ModernRuntime.patch"]),
-    ("lib/rt64", ["rt64.patch", "rt64_stereo.patch"]),
+    ("lib/rt64", ["rt64.patch", "rt64_stereo.patch", "rt64_rice.patch"]),
     ("lib/rt64/src/contrib/plume", ["plume_stereo.patch"]),
     ("lib/N64Recomp", ["N64Recomp.patch"]),
     ("lib/RecompFrontend", ["RecompFrontend_stereo.patch"]),

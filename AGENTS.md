@@ -801,9 +801,9 @@ must be regenerated into its `patches/*.patch`:
 git -C lib/<dep> diff <pinned-commit> > patches/<dep>.patch
 ```
 
-`lib/rt64` has two stacked patches, `rt64.patch` then `rt64_stereo.patch`, so a
-plain diff against the pinned commit mixes them. To regenerate one, commit the
-other in a scratch copy of the submodule and diff against that commit. The other
+`lib/rt64` has three stacked patches, `rt64.patch`, `rt64_stereo.patch` then
+`rt64_rice.patch` (live matching of Rice-named texture packs), so a plain diff
+against the pinned commit mixes them. To regenerate one, commit the ones before it in a scratch copy of the submodule and diff against that commit. The other
 stereo patches are `plume_stereo.patch` (`lib/rt64/src/contrib/plume`) and
 `RecompFrontend_stereo.patch`. `rt64_stereo.patch` adds files, so use
 `git add -A` and `git diff --cached` to include them.

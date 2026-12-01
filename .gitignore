@@ -34,3 +34,7 @@ __pycache__/
 builddir/
 repo/
 *.flatpak
+
+# Texture pack script work folders
+tools/texture_packs/rtz_build/
+tools/texture_packs/upscale_work/

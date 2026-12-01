@@ -21,6 +21,7 @@ widescreen, high refresh rates, and an in-game settings menu.
 * [Status](#status)
 * [System Requirements](#system-requirements)
 * [Dependencies](#dependencies)
+* [Texture packs](#texture-packs)
 * [Stereoscopic 3D](#stereoscopic-3d)
 * [Building](#building)
 * [Running](#running)
@@ -87,6 +88,8 @@ three**, and the stereoscopic 3D patches are needed to build the port:
   of `rt64.patch`), `plume_stereo.patch` (a texture readback `rt64` needs, in
   its nested `plume` submodule) and `RecompFrontend_stereo.patch` (passes the
   settings to the renderer). See "Stereoscopic 3D" below.
+* **Live texture pack matching** — `rt64_rice.patch` (applied on top of the two
+  above). See "Texture packs" below.
 
 They live in [`patches/`](patches/) as ordinary `.patch` files, generated against
 the exact submodule commits this repository pins. `tools/setup_deps.py` applies
@@ -113,6 +116,24 @@ included as a submodule **because it ships no license file**, which means it
 cannot be redistributed here in any form — a submodule is a reference to
 upstream, not a copy. If you are reusing this project's structure for another
 port, resolve that yourself.
+
+## Texture packs
+
+Packs go in the `mods` folder as `.rtz` files. A pack whose textures have
+GLideN64 (Rice) names, with `"autoPath": "rice"` in its `rt64.json`, needs no
+dumped textures: the renderer works out each texture's Rice name as the game
+loads it. `x` in place of both the format and the size matches any
+(`BANJO TOOIE#0123ABCD#x#x_all.png`), for packs made from old `.htc` caches,
+which don't record them. Entries listed in `rt64.json` come first.
+
+The scripts in [`tools/texture_packs/`](tools/texture_packs/) make such packs
+from a GLideN64 `.htc` cache or a zip of Rice-named PNGs, optionally upscaled 4x
+with Real-ESRGAN:
+
+```bash
+python tools/texture_packs/htc_to_rtz.py pack.htc output.rtz [path/to/realesrgan-ncnn-vulkan]
+python tools/texture_packs/zip_to_rtz.py pack.zip output.rtz [path/to/realesrgan-ncnn-vulkan]
+```
 
 ## Stereoscopic 3D
 
@@ -451,6 +472,9 @@ Also worth knowing:
 
 The port's own code is **GPL-3.0** (see [`COPYING`](COPYING)), the same license
 as [BanjoRecomp](https://github.com/BanjoRecomp/BanjoRecomp).
+
+The Rice hashing that `patches/rt64_rice.patch` adds to RT64 follows GLideN64
+and Rice Video and is GPL-2.0-or-later.
 
 Dependencies keep their own licenses: N64Recomp and RT64 are MIT;
 N64ModernRuntime is GPL-3.0; RecompFrontend ships no license file and is
