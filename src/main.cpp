@@ -336,6 +336,43 @@ RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
     }
 }
 
+// --- Texture packs ---------------------------------------------------------
+
+// The runtime only opens files in `mods/` whose extension has been registered,
+// and only `.nrm` is built in. Without these registrations an `.rtz` texture
+// pack is skipped by the scan and never reaches the mod list.
+void enable_texture_pack(recomp::mods::ModContext& context,
+                         const recomp::mods::ModHandle& mod) {
+    recompui::renderer::enable_texture_pack(context, mod);
+}
+
+void disable_texture_pack(recomp::mods::ModContext&,
+                          const recomp::mods::ModHandle& mod) {
+    recompui::renderer::disable_texture_pack(mod);
+}
+
+void reorder_texture_packs(recomp::mods::ModContext&) {
+    recompui::renderer::trigger_texture_pack_update();
+}
+
+// Must run before `recomp::start`, which performs the first mod scan.
+void register_texture_pack_support() {
+    // A mod containing `rt64.json` (RT64's texture database) is a texture pack.
+    const recomp::mods::ModContentType texture_pack_content_type{
+        .content_filename = "rt64.json",
+        .allow_runtime_toggle = true,
+        .on_enabled = enable_texture_pack,
+        .on_disabled = disable_texture_pack,
+        .on_reordered = reorder_texture_packs,
+    };
+    const auto texture_pack_content_type_id =
+        recomp::mods::register_mod_content_type(texture_pack_content_type);
+
+    // `.rtz` is a zip holding only a texture pack, so it needs no `mod.json`.
+    recomp::mods::register_mod_container_type(
+        "rtz", std::vector{texture_pack_content_type_id}, false);
+}
+
 // --- Game entry ------------------------------------------------------------
 
 gpr get_entrypoint_address();
@@ -722,6 +759,8 @@ int main(int argc, char** argv) {
     configuration.events_callbacks = events_callbacks;
     configuration.error_handling_callbacks = error_handling_callbacks;
     configuration.threads_callbacks = threads_callbacks;
+
+    register_texture_pack_support();
 
     std::fprintf(stderr, "[tooie] step before start\n"); std::fflush(stderr);
     recomp::start(configuration);
