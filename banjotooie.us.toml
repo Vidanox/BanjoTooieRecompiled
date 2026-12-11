@@ -550,3 +550,129 @@ text = "tooie_expand_pickup_scope(rdram, ctx, 2);"
 func = "func_800DE498"
 before_vram = 0x800DE6E0
 text = "tooie_expand_pickup_radius(rdram, ctx);"
+
+# Manual third-person yaw; no C-button remapping, including in first person.
+# The request/complete pair tags *accepted* manual transitions. Any subsequent
+# transition request for the same camera invalidates the tag, so cinematics
+# retain their original camera motion.
+[[patches.hook]]
+func = "func_801111D0"
+before_vram = 0x801111D0
+text = "tooie_camera_hook_invert(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_801111D0"
+before_vram = 0x80111294
+text = "tooie_camera_hook_request(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_801111D0"
+before_vram = 0x8011129C
+text = "tooie_camera_hook_request_complete(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_80112D90"
+before_vram = 0x80112D90
+text = "tooie_camera_hook_transition_setup(rdram, ctx);"
+
+# func_80112A84 uses type-1 smoothing for manual yaw. Bracket its sole call
+# to func_801127C8; on other camera modes the hooks do not modify anything.
+[[patches.hook]]
+func = "func_80112A84"
+before_vram = 0x80112B90
+text = "tooie_camera_hook_motion_enter(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_80112A84"
+before_vram = 0x80112B98
+text = "tooie_camera_hook_motion_leave(rdram, ctx);"
+
+# Actual per-frame motion controller: 75 deg/s velocity ceiling, 1000 deg/s^2
+# acceleration and -560 deg/s^2 braking. These are changed only inside the
+# explicitly bracketed, accepted manual-yaw transition.
+[[patches.hook]]
+func = "func_801127C8"
+before_vram = 0x80112828
+text = "tooie_camera_hook_motion_speed(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_801127C8"
+before_vram = 0x80112838
+text = "tooie_camera_hook_motion_acceleration(rdram, ctx);"
+
+# Original per-frame update trace; both hooks are passive when disabled.
+[[patches.hook]]
+func = "func_80112A84"
+before_vram = 0x80112A98
+text = "tooie_camera_hook_tick(rdram, ctx, 0);"
+
+[[patches.hook]]
+func = "func_80112A84"
+before_vram = 0x80112C28
+text = "tooie_camera_hook_tick(rdram, ctx, 1);"
+
+# Modern Breegull Blaster input translation: observe the first-person actor
+# through the overlay. Translate the pad on the game input consumer thread,
+# immediately before it copies the N64 pad buffer; do not hook the asynchronous
+# osContGetReadData producer, whose packet could race the consumer.
+[[patches.hook]]
+func = "bsfirstp_entrypoint_1"
+before_vram = 0x808000E4
+text = "tooie_breegull_hook_player(rdram, ctx);"
+
+[[patches.hook]]
+func = "func_8001608C"
+before_vram = 0x800160C4
+text = "tooie_breegull_hook_pad(rdram, ctx);"
+
+# Read-only instrumentation: the game has just copied its OSContPad to the
+# processed-input buffer at 0x80079B58. This hook never changes guest state.
+[[patches.hook]]
+func = "func_8001608C"
+before_vram = 0x800160E8
+text = "tooie_breegull_hook_consumed(rdram, ctx);"
+
+# Read-only observer following osContGetReadData in the producer thread.
+[[patches.hook]]
+func = "func_800165F0"
+before_vram = 0x8001661C
+text = "tooie_breegull_hook_produced(rdram, ctx);"
+
+
+# F9-only read-only first-person camera diagnostics. The 0x20C field is a
+# CANDIDATE pitch angle; these hooks observe but DO NOT modify game state.
+# All four sites are in the existing bsfirstp overlay, not third-person camera.
+[[patches.hook]]
+func = "func_8080682C_bsfirstp"
+before_vram = 0x80806884
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 0);"
+
+[[patches.hook]]
+func = "func_8080682C_bsfirstp"
+before_vram = 0x808068D8
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 1);"
+
+[[patches.hook]]
+func = "func_808067B0_bsfirstp"
+before_vram = 0x808067CC
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 2);"
+
+[[patches.hook]]
+func = "func_808067B0_bsfirstp"
+before_vram = 0x808067D8
+text = "tooie_breegull_hook_camera_trace(rdram, ctx, 3);"
+
+
+# Stage-2 first-person pitch fixes. Both hooks modify only f0 (the angular
+# delta returned by their specific calculation). Manual look and target-to-
+# center correction are selected by func_808068E8_bsfirstp. These sites are
+# different from third-person camera hooks; C-button bit scaling is invalid.
+[[patches.hook]]
+func = "func_808069BC_bsfirstp"
+before_vram = 0x808069F0
+text = "tooie_breegull_hook_pitch_delta(rdram, ctx, 0);"
+
+[[patches.hook]]
+func = "func_808069FC_bsfirstp"
+before_vram = 0x80806AC0
+text = "tooie_breegull_hook_pitch_delta(rdram, ctx, 1);"
