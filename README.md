@@ -121,9 +121,13 @@ outright with `D8021: invalid numeric argument '/Wno-unused-parameter'`.
 
 **Windows:**
 
-* **clang-cl** (LLVM) **19 or newer**. MSVC 14.44's standard library rejects
-  older clang with `STL1000: Unexpected compiler version`.
-* **Visual Studio Build Tools 2022** for the Windows SDK and libraries.
+* **clang-cl** (LLVM) **19 or newer**, and a **Visual Studio 2022** toolchain
+  (Build Tools 2022 is enough) for the Windows SDK and libraries.
+* ⚠ The two are a pair. MSVC's standard library refuses a clang it predates
+  with `STL1000: Unexpected compiler version, expected Clang N or newer`, so an
+  MSVC newer than VS 2022 (`14.52`, VS 2026) needs Clang 22 or newer, which a
+  VS 2022 install's LLVM may not be. This is a toolchain pairing, not a code
+  requirement — the CI job pins the runner image for that reason.
 
 **Linux (x64):**
 

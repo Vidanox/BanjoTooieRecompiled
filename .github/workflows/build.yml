@@ -111,7 +111,14 @@ jobs:
 
   build-windows:
     needs: version
-    runs-on: windows-latest
+    # Pinned, not `windows-latest`. `windows-latest` moved to the VS2026 image,
+    # whose MSVC 14.52 standard library requires Clang 22 while the image ships
+    # Clang 20.1.8, so every translation unit stops with STL1000 before
+    # reaching this project's code (actions/runner-images#15367, #15368).
+    # `windows-2022` ships VS 17.14 / MSVC 14.44 and LLVM 20.1.8, the
+    # combination this project is built and tested with. Bump this once the
+    # newer image ships a Clang its MSVC accepts.
+    runs-on: windows-2022
 
     steps:
       - name: Check out, with submodules
@@ -138,7 +145,10 @@ jobs:
       - name: Make sure clang-cl is available
         # The project needs LLVM >= 19: MSVC 14.44's standard library rejects
         # older clang with STL1000. The runner image ships LLVM, but it is not
-        # guaranteed to be on PATH.
+        # guaranteed to be on PATH. The `runs-on` pin above is what keeps the
+        # image's MSVC and LLVM in the same compatibility window; if that pin
+        # is ever bumped to an image whose MSVC expects a newer Clang than it
+        # ships, every translation unit stops with STL1000 here.
         shell: pwsh
         run: |
           function Get-ClangCl {
