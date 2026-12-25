@@ -732,3 +732,8 @@ func = "sumole_entrypoint_16"
 before_vram = 0x80801AA0
 text = "tooie_on_jamjars_move_learned(rdram, ctx, final_move);"
 
+# Cheese Wedge frame limit (issue #31).
+[[patches.hook]]
+func = "func_80015178"
+text = "tooie_hold_frame_divisor(rdram, ctx);"
+before_vram = 0x80015178

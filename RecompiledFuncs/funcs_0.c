@@ -13346,6 +13346,7 @@ L_800150F8:
 RECOMP_FUNC void func_80015178(uint8_t* rdram, recomp_context* ctx) {
     uint64_t hi = 0, lo = 0, result = 0;
     int c1cs = 0;
+    tooie_hold_frame_divisor(rdram, ctx);
     // 0x80015178: lui         $at, 0x8008
     ctx->r1 = S32(0X8008 << 16);
     // 0x8001517C: jr          $ra

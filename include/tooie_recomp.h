@@ -37,6 +37,9 @@ void tooie_register_loaded_overlay(uint8_t* rdram, recomp_context* ctx);
 void tooie_unregister_loaded_overlay(uint8_t* rdram, recomp_context* ctx);
 void tooie_reregister_shifted_overlay(uint8_t* rdram, recomp_context* ctx);
 
+// Keeps the Cheese Wedge at 30 fps (issue #31).
+void tooie_hold_frame_divisor(uint8_t* rdram, recomp_context* ctx);
+
 // Bounded diagnostic hook points in the overlay loader path. Currently inert.
 void tooie_trace_overlay_loader(uint8_t* rdram, recomp_context* ctx,
                                 uint32_t stage);
