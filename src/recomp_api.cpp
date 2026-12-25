@@ -4930,3 +4930,15 @@ extern "C" void tooie_on_jamjars_move_learned(uint8_t* rdram, recomp_context* ct
         tooie_show_jamjars_completion();
     }
 }
+
+// Entry of func_80015178, which stores a0 as the VIs each frame must last (issue #31).
+// Inside the Cheese Wedge (map 0x138) the game sets it to 0 on entry, so the room runs
+// unthrottled with every frame still advancing the world at least one VI (measured: ~340
+// fps, 5.7x speed), and to 4 after a hit, where it stays until the room is left. Hold it
+// at 2, the value the area outside uses.
+extern "C" void tooie_hold_frame_divisor(uint8_t* rdram, recomp_context* ctx) {
+    constexpr uint32_t kCheeseWedgeMap = 0x138U;
+    if ((read_word(rdram, 0x80132DC0U) & 0xFFFFU) == kCheeseWedgeMap) {
+        ctx->r4 = 2;
+    }
+}
